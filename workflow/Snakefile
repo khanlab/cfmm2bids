@@ -21,9 +21,13 @@ stages = config.get("stages", {})
 stage_query = Path(stages.get("query", "results/0_query"))
 stage_filter = Path(stages.get("filter", "results/1_filter"))
 stage_download = Path(stages.get("download", "results/2_download"))
+stage_clean = Path(stages.get("clean", "results/2b_clean"))
 stage_convert = Path(stages.get("convert", "results/3_convert"))
 stage_fix = Path(stages.get("fix", "results/4_fix"))
 stage_gradcorr = Path(stages.get("gradcorr", "results/5_gradcorr"))
+
+# Optional DICOM cleaning stage (between download and convert)
+clean_dicom = config.get("clean_dicom", False)
 
 # Centralized download cache
 download_cache = Path(config.get("download_cache", "results/download_cache"))
@@ -266,6 +270,33 @@ rule link_to_tar:
         "scripts/link_to_tar.py"
 
 
+rule clean_dicoms:
+    """
+    Prepare the DICOM tar files that are passed to heudiconv.
+
+    - clean_dicom: true  -> write cleaned tar file(s) to the clean stage
+    - clean_dicom: false -> symlink the download-stage tar file(s)
+
+    Output is temp(), so it is removed once heudiconv no longer needs it.
+    """
+    input:
+        dicoms_dir=rules.link_to_tar.output.dicoms_dir,
+    params:
+        clean_dicom=clean_dicom,
+    output:
+        dicoms_dir=temp(
+            directory(stage_clean / "dicoms/sub-{subject}/ses-{session}")
+        ),
+    log:
+        "logs/clean/sub-{subject}_ses-{session}.log",
+    threads: 1
+    resources:
+        mem_mb=4000,
+        runtime=60,
+    script:
+        "scripts/clean_dicoms.py"
+
+
 rule heudiconv:
     """
     Run heudiconv to convert DICOMs to BIDS format.
@@ -276,7 +307,7 @@ rule heudiconv:
       separately with heudiconv, then merges outputs with series ID offsetting
     """
     input:
-        dicoms_dir=rules.link_to_tar.output.dicoms_dir,
+        dicoms_dir=rules.clean_dicoms.output.dicoms_dir,
         heuristic=config["heuristic"],
         base_heuristics=config.get("base_heuristics", []),
         dcmconfig_json=config["dcmconfig_json"],

@@ -448,6 +448,18 @@ gradcorrect:
   # create_bids_uncorr: false
 
 # ============================================================================
+# CLEAN STAGE (OPTIONAL)
+# ============================================================================
+# Clean the downloaded DICOMs before conversion, for cases where dcm2niix
+# (called by heudiconv) fails on the raw data.
+# When true, cleaned tar files are written to stages.clean.
+# When false, stages.clean only holds symlinks to the download-stage tar files.
+# Either way, the files in stages.clean are temporary: Snakemake deletes them
+# once the convert stage no longer needs them.
+# Default: false
+clean_dicom: false
+
+# ============================================================================
 # INTERMEDIATE OUTPUT FOLDERS (OPTIONAL)
 # ============================================================================
 # Customize the directories for intermediate workflow stages.
@@ -459,6 +471,7 @@ stages:
   query: "results/0_query"        # Query results (studies.tsv)
   filter: "results/1_filter"      # Filtered studies (studies_filtered.tsv)
   download: "results/2_download"  # Downloaded DICOMs
+  clean: "results/2b_clean"       # DICOM tar files passed to convert (temporary)
   convert: "results/3_convert"    # Initial BIDS conversion + QC reports
   fix: "results/4_fix"            # Fixed BIDS dataset
   gradcorr: "results/5_gradcorr"  # Gradient nonlinearity corrected BIDS dataset

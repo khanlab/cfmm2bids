@@ -54,6 +54,14 @@ Output:
 - `download_cache/{StudyInstanceUID}/` - Cached tar archives indexed by UID
 - `dicoms/sub-*/ses-*/` - Subject/session directories with symlinks to cached tar files
 
+### 3b. Clean Stage (`results/2b_clean`)
+Prepares the DICOM tar files that the convert stage reads. This is controlled by `clean_dicom` in the config (default: `false`):
+
+- `clean_dicom: true`: cleaned tar files are written to `dicoms/sub-*/ses-*/`, for cases where dcm2niix (called by heudiconv) fails on the raw DICOMs
+- `clean_dicom: false`: `dicoms/sub-*/ses-*/` only contains symlinks to the download-stage tar files
+
+Outputs from this stage are marked `temp()`, so Snakemake deletes them once the convert stage has finished with them.
+
 ### 4. Convert Stage (`results/3_convert`)
 Converts DICOMs to BIDS format using heudiconv and generates QC reports. Features include:
 - BIDS conversion with heudiconv and custom heuristic
@@ -374,6 +382,7 @@ external files via `@register_fix(..., inputs=resolver)`, where
 ### Other Options
 - `final_bids_dir`: Final output directory (default: `bids`)
 - `stages`: Customize intermediate stage directories
+- `clean_dicom`: Clean DICOMs before conversion (default: `false`); see the Clean Stage section
 
 ## Usage
 
@@ -465,6 +474,9 @@ results/
 ├── 2_download/
 │   └── dicoms/
 │       └── sub-*/ses-*/                         # Downloaded DICOM tar files
+├── 2b_clean/                                    # Temporary; removed after convert
+│   └── dicoms/
+│       └── sub-*/ses-*/                         # Cleaned tar files (or symlinks)
 ├── 3_convert/
 │   ├── bids-staging/
 │   │   ├── dataset_description.json            # BIDS dataset metadata
