@@ -50,14 +50,19 @@ This two-tier structure ensures that:
 - If the same study (UID) is needed for multiple subject/session combinations, it's only downloaded once
 - When `merge_duplicate_studies: true` is enabled, multiple studies for the same subject/session are linked as separate tar files in the subject/session directory
 
-Output: 
+Output:
 - `download_cache/{StudyInstanceUID}/` - Cached tar archives indexed by UID
 - `dicoms/sub-*/ses-*/` - Subject/session directories with symlinks to cached tar files
 
 ### 3b. Clean Stage (`results/2b_clean`)
 Prepares the DICOM tar files that the convert stage reads. This is controlled by `clean_dicom` in the config (default: `false`):
 
-- `clean_dicom: true`: cleaned tar files are written to `dicoms/sub-*/ses-*/`, for cases where dcm2niix (called by heudiconv) fails on the raw DICOMs
+- `clean_dicom: true`: every series in the downloaded tar is checked (header only). Complex (real/imaginary) Bruker series that dcm2niix (called by heudiconv) cannot convert are split:
+  - series with double samples (dcm2niix fails with "No valid DICOM images were found")
+  - series with more than 65535 frames in total, i.e. slices × all higher dimensions, across all files of the series (dcm2niix fails with "Too many slices to track dimensions")
+  - series with a CYCLE dimension (Bruker stores the cycle number in `TemporalPositionIndex`, which dcm2niix takes as the number of volumes, so coils and diffusion directions end up stacked in the slice dimension)
+
+  Each such series is split into one series per complex component and double sample, keeping coils together. If a file would still have more than 65535 frames, it is also split by cycle; if that is still not enough, the stage fails with an error. In each split file the volumes are ordered with coil as the outer loop, then cycle, then diffusion as the inner loop, and `TemporalPositionIndex` is set to the volume number so dcm2niix gets the volume count right. A new tar is written to `dicoms/sub-*/ses-*/` with the split files in place of the originals. Tar files with nothing to split are symlinked, as for `clean_dicom: false`. The splitting code is in `workflow/lib/split_dicom.py`, which can also be run on its own: `python workflow/lib/split_dicom.py <input_dir> <output_dir>`.
 - `clean_dicom: false`: `dicoms/sub-*/ses-*/` only contains symlinks to the download-stage tar files
 
 Outputs from this stage are marked `temp()`, so Snakemake deletes them once the convert stage has finished with them.
@@ -312,7 +317,7 @@ The workflow includes several heuristic files for different scanner configuratio
   - BOLD fMRI (multiband, psf-dico)
   - Field mapping (EPI-PA, GRE)
   - **DIS2D/DIS3D distortion-corrected reconstructions** - Improved detection that robustly identifies distortion-corrected images regardless of their position in the DICOM image_type metadata
-  
+
 - **`heuristics/trident_15T.py`**: Trident 15T scanner-specific heuristic
 - **`heuristics/Menon_CogMSv2.py`**: CogMS study-specific heuristic
 
@@ -325,13 +330,13 @@ post_convert_fixes:
   - name: remove_fieldmaps
     pattern: "fmap/*dir-AP*"
     action: remove
-    
+
   - name: add_phase_encoding
     pattern: "func/*bold.json"
     action: update_json
     updates:
       PhaseEncodingDirection: "j-"
-      
+
   - name: reorient_nifti
     pattern: "anat/*T1w.nii.gz"
     action: fix_orientation
@@ -400,13 +405,13 @@ external files via `@register_fix(..., inputs=resolver)`, where
    pixi install
    ```
 4. Configure your search specifications by editing the `config/config.yaml`
-   
+
    **Note:** Example configurations are available:
    - `config/config_trident15T.yml` - Trident 15T scanner setup
    - `config/config_cogms.yml` - CogMS study setup
-   
+
    You can use these as starting points or use the template in `config/config.yaml`.
-   
+
    To use one of the example configs directly:
    ```bash
    pixi run snakemake --configfile config/config_trident15T.yml --dry-run
@@ -418,32 +423,32 @@ external files via `@register_fix(..., inputs=resolver)`, where
    ```
 
 6. Run specific workflow stages or the full workflow:
-   
+
    **Run all stages (query → filter → download → convert → fix → final)**:
    ```bash
    pixi run snakemake --cores all
    ```
-   
+
    **Run only download stage**:
    ```bash
    pixi run snakemake download --cores all
    ```
-   
+
    **Run only convert stage** (includes QC reports):
    ```bash
    pixi run snakemake convert --cores all
    ```
-   
+
    **Run only fix stage**:
    ```bash
    pixi run snakemake fix --cores all
    ```
-   
+
    **Process only the first subject** (useful for testing):
    ```bash
    pixi run snakemake --config head=1 --cores all
    ```
-   
+
    **Process only first N subjects** (e.g., first 3):
    ```bash
    pixi run snakemake -C head=3 --cores all
@@ -452,7 +457,7 @@ external files via `@register_fix(..., inputs=resolver)`, where
 7. Run the workflow on a SLURM cluster:
    ```bash
    pixi run snakemake --executor slurm --jobs 10
-   ```   
+   ```
 
 ## Output Directory Structure
 
@@ -587,7 +592,7 @@ pytest workflow/lib/tests/test_integration.py -v
 - **Unit tests** (`test_bids_fixes.py`): Test individual functions in the bids_fixes module
 - **Integration tests** (`test_integration.py`): Test the complete Snakemake workflow using dry-run mode
 - **Test fixtures** (`workflow/lib/tests/fixtures/`): Sample data for testing
-  - `sample_studies.tsv`: Mock query results 
+  - `sample_studies.tsv`: Mock query results
   - `test_config.yml`: Test configuration file
 
 ### Integration Testing Approach

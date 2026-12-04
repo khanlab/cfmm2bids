@@ -451,8 +451,14 @@ gradcorrect:
 # CLEAN STAGE (OPTIONAL)
 # ============================================================================
 # Clean the downloaded DICOMs before conversion, for cases where dcm2niix
-# (called by heudiconv) fails on the raw data.
-# When true, cleaned tar files are written to stages.clean.
+# (called by heudiconv) fails on the raw data. This applies to complex
+# (real/imaginary) Bruker series that have double samples, a CYCLE dimension,
+# or more than 65535 frames (slices x all higher dimensions). These are split
+# into one series per complex component and double sample (and also per cycle
+# if needed to stay under 65535 frames). Coils are kept together; volumes are
+# ordered coil (outer loop), cycle, diffusion (inner loop).
+# When true, a tar with the split series replacing the originals is written to
+# stages.clean; tar files with nothing to split are only symlinked.
 # When false, stages.clean only holds symlinks to the download-stage tar files.
 # Either way, the files in stages.clean are temporary: Snakemake deletes them
 # once the convert stage no longer needs them.
