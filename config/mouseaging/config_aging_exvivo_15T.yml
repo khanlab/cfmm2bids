@@ -67,7 +67,7 @@ merge_duplicate_studies: false
 
 # ── Clean ─────────────────────────────────────────────────────────────────────
 # Default: false
-clean_dicom: false
+clean_dicom: true # complex DWI in this acquisition
 
 # ── Fixes post-conversion ─────────────────────────────────────────────────────
 post_convert_fixes:

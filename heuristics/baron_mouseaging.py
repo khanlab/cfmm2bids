@@ -15,9 +15,6 @@ def infotodict(seqinfo):
 
     Notes on Bruker DICOM structure
     --------------------------------
-    - Every acquisition produces TWO series (e.g. 30001 + 30002).
-      The first is the raw reconstruction; the second is Bruker-denoised.
-      Identified by series_id order (lower = raw, higher = denoised).
     - MEGRE QSM (Gre3D_QSM_9Echo_ISO100_1A):
         dim3=720  → magnitude (9 echoes × 80 slices): first=raw, second=denoised
         dim3=2880 → real + imag concatenated (720 × 4), used for MCPC-3D-S
@@ -31,8 +28,17 @@ def infotodict(seqinfo):
     dwi_pgsebruker = create_key(
         "sub-{subject}/{session}/dwi/sub-{subject}_{session}_dwi"
     )
-    dwi_multidwienc = create_key(
-        "sub-{subject}/{session}/dwi/sub-{subject}_{session}_acq-dtiEpiFreeShapes_dwi"
+    dwi_multidwienc_real = create_key(
+        "sub-{subject}/{session}/dwi/sub-{subject}_{session}_acq-dtiEpiFreeShapesDS{item:01d}_part-real_dir-PA_dwi"
+    )
+    dwi_multidwienc_imag = create_key(
+        "sub-{subject}/{session}/dwi/sub-{subject}_{session}_acq-dtiEpiFreeShapesDS{item:01d}_part-imag_dir-PA_dwi"
+    )
+    dwi_multidwienc_RPE_real = create_key(
+        "sub-{subject}/{session}/dwi/sub-{subject}_{session}_acq-dtiEpiFreeShapesDS{item:01d}_part-real_dir-AP_dwi"
+    )
+    dwi_multidwienc_RPE_imag = create_key(
+        "sub-{subject}/{session}/dwi/sub-{subject}_{session}_acq-dtiEpiFreeShapesDS{item:01d}_part-imag_dir-AP_dwi"
     )
 
     # ── MEGRE QSM (9 echoes) ─────────────────────────────────────────────────
@@ -80,7 +86,10 @@ def infotodict(seqinfo):
 
     info = {
         dwi_pgsebruker: [],
-        dwi_multidwienc: [],
+        dwi_multidwienc_real: [],
+        dwi_multidwienc_imag: [],
+        dwi_multidwienc_RPE_real: [],
+        dwi_multidwienc_RPE_imag: [],
         megre_qsm_mag: [],
         megre_qsm_mag_denoised: [],
         megre_qsm_complex: [],
@@ -108,8 +117,19 @@ def infotodict(seqinfo):
         if fnmatch.fnmatch(desc, "Diff3D_10b0_30B2k_45B4k_60B6k_125iso*"):
             info[dwi_pgsebruker].append(s.series_id)
 
-        elif fnmatch.fnmatch(desc, "Diff3D_OGSE_uFA_150iso*"):
-            info[dwi_multidwienc].append(s.series_id)
+        elif "Diff3D_4Shapes_150iso" in s.series_description:
+            # look for real or imaginary in image_type for complex data
+            # test b0 or RPE has dim3 = 660. actual = 47520. give some buffer incase of test with a few
+            if s.dim3 > 2000:
+                if "REAL" in str(s.image_type):
+                    info[dwi_multidwienc_real].append(s.series_id)
+                elif "IMAGINARY" in str(s.image_type):
+                    info[dwi_multidwienc_imag].append(s.series_id)
+            elif "RPE" in s.series_description:
+                if "REAL" in str(s.image_type):
+                    info[dwi_multidwienc_RPE_real].append(s.series_id)
+                elif "IMAGINARY" in str(s.image_type):
+                    info[dwi_multidwienc_RPE_imag].append(s.series_id)
 
         # ── MEGRE QSM 9-Echo ─────────────────────────────────────────────────
         elif fnmatch.fnmatch(desc, "Gre3D_QSM_9Echo_ISO100_1A*"):
