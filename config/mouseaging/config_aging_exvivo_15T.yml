@@ -59,6 +59,9 @@ study_filter_specs:
 bidsignore:
   - '*_MEGRE.*'
   - '*.bmat'
+  - '*.shp*'        # sidecar for dtiEpiFreeShapes
+  - '*.freqs'       # sidecar for dtiEpiFreeShapes
+  - '*.shapeperdir' # sidecar for dtiEpiFreeShapes
 
 # ── Download ──────────────────────────────────────────────────────────────────
 credentials_file: ~/.uwo_credentials
@@ -67,7 +70,7 @@ merge_duplicate_studies: false
 
 # ── Clean ─────────────────────────────────────────────────────────────────────
 # Default: false
-clean_dicom: true # complex DWI in this acquisition
+clean_dicom: true # complex bruker DWI in this acquisition, so we need this
 
 # ── Fixes post-conversion ─────────────────────────────────────────────────────
 post_convert_fixes:

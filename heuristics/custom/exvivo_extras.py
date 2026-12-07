@@ -134,6 +134,108 @@ def write_bmat(method: dict, out_basename: str):
             fp.write(" ".join(str(v) for v in row) + " \n")
     logger.info(".bmat written : %s.bmat (%d volumes)", out_basename, bmat.shape[1])
 
+def write_custom_dwi(method: dict, out_basename: str):
+    """Writes custom sidecar info for the dtiEpiFreeShapes sequence:
+    {out_basename}.shapeperdir, .shp{n} (one per gradient shape) and .freqs."""
+    if not method.get("DwShapesOn") or int(method.get("DwNShapes", 0)) == 0:
+        return
+    n_shapes = int(method["DwNShapes"])
+    # Arrays as floats, expanding JCAMP run-length tokens such as "@12*(0)"
+    arrays = {
+        key: [
+            float(v)
+            for t in method.get(key, [])
+            for v in (
+                [t[t.index("(") + 1 : -1]] * int(t[1 : t.index("*")])
+                if t.startswith("@")
+                else [t]
+            )
+        ]
+        for key in (
+            "DwShapePerDir",
+            "DwShapeDurs",
+            "DwShapePoints",
+            "DwShapeSeps",
+            "DwGradShapeArray",
+        )
+    }
+    # Shapes per direction
+    shape_per_dir = np.array(arrays["DwShapePerDir"], dtype=int) - 1
+    with open(f"{out_basename}.shapeperdir", "w") as fp:
+        fp.write(" ".join(str(v) for v in shape_per_dir) + " \n")
+    # The actual shapes
+    shape_dt = np.array(arrays["DwShapeDurs"]) / np.array(arrays["DwShapePoints"])
+    shape_gaps = np.array(arrays["DwShapeSeps"]) - np.array(arrays["DwShapeDurs"])
+    Nzeros_gap = np.round(shape_gaps // shape_dt).astype(int)
+    # for DwGradShapeArray:
+    # axis 0 is shape number
+    # axis 1 is the diffusion gradient shape
+    # axis 2 is 6 elements. First three are gx,gy,gz for before 180 pulse, while next three are gx,gy,gz for after
+    shape_all = np.reshape(np.array(arrays["DwGradShapeArray"]), (n_shapes, -1, 6))
+    cent_mean = np.zeros(n_shapes)
+    for ns in range(n_shapes):
+        # write files, including a header
+        # also build a unified shape that we can calculate q-spectra and centroids from
+        shp_a = shape_all[ns, :, :].T
+        shp_net = np.concat(
+            (-shp_a[0:3, :], np.zeros((3, Nzeros_gap[ns])), shp_a[3:6, :]), axis=1
+        )
+        q = np.cumsum(shp_net, axis=1)
+        # Find centroids
+        Q = np.fft.fft(q, axis=1)
+        freq = np.fft.fftfreq(shp_net.shape[1], d=shape_dt[ns] / 1000)
+        Q = Q[:, 0 : Q.shape[1] // 2]
+        freq = freq[0 : Q.shape[1]]
+        Q[0] = Q[0] / 2  # needed for accurate 1-sided fft.
+        Q = np.abs(Q) ** 2  # spectral power
+        # Find rank of b-matrix
+        bm = np.zeros((3, 3))
+        for n0 in range(3):
+            for n1 in range(n0 + 1):
+                bm[n0, n1] = np.sum(q[n0, :] * q[n1, :])
+                bm[n1, n0] = bm[n0, n1]
+        eigenvals = np.abs(np.linalg.eigvals(bm))
+        eigenvals = eigenvals / eigenvals.max()
+        brank = round(sum(eigenvals), 2)
+        # Don't throw nan warnings, which can happen for a gradient with all zeros
+        with np.errstate(invalid="ignore"):
+            cents = np.sum(Q * freq[None, :], axis=1) / np.sum(Q, axis=1)
+        cent_mean[ns] = np.nanmean(cents)
+        with open(f"{out_basename}.shp{ns}", "w") as fp:
+            fp.write(f"# DWI Gradient Shape {ns}\n")
+            fp.write("# the rows after this header correspond to:\n")
+            fp.write("#  temporal spacing between points in ms\n")
+            fp.write(
+                "#  dead time between gradient shapes before and after 180 RF pulse, in ms\n"
+            )
+            fp.write(
+                "#  q-spectra centroids for each of gx, gy, gz, in Hz. Will be nan if g is all zeros\n"
+            )
+            fp.write("#  rank of bmatrix\n")
+            fp.write("#  gradient amplitudes for gx of pre 180 shape\n")
+            fp.write("#  gradient amplitudes for gy of pre 180 shape\n")
+            fp.write("#  gradient amplitudes for gz of pre 180 shape\n")
+            fp.write("#  gradient amplitudes for gx of post 180 shape\n")
+            fp.write("#  gradient amplitudes for gy of post 180 shape\n")
+            fp.write("#  gradient amplitudes for gz of post 180 shape\n")
+            fp.write(
+                "# Note that the gradient amplitudes are normalized to max of 1; actual magnitudes can be calculated with help from .bval table and .shapeperdir file\n"
+            )
+            fp.write(f"{shape_dt[ns]} \n")
+            fp.write(f"{shape_gaps[ns]} \n")
+            fp.write(" ".join(str(c) for c in cents) + " \n")
+            fp.write(f"{brank} \n")
+            for row in shp_a:
+                fp.write(" ".join(str(v) for v in row) + " \n")
+    # Write out frequencies into a file for all shapes
+    with open(f"{out_basename}.freqs", "w") as fp:
+        fp.write(" ".join(f"{cent_mean[v]:.2f}" for v in shape_per_dir) + " \n")
+    logger.info(
+        "Custom DWI files written : %s.shapeperdir/.shp*/.freqs (%d shapes)",
+        out_basename,
+        n_shapes,
+    )
+
 
 # ── Magnetization Transfert: split 4D + rename   ──────────────
 
@@ -417,6 +519,7 @@ def custom_callable(prefix, outtypes, item_dicoms):
             method = read_method(dcm)
             if method:
                 write_bmat(method, prefix)
+                write_custom_dwi(method, prefix)
 
         elif suffix == "MP2RAGE":
             nii = Path(f"{prefix}.nii.gz")
