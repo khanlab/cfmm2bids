@@ -458,10 +458,13 @@ gradcorrect:
 # if needed to stay under 65535 frames). Coils are kept together; volumes are
 # ordered coil (outer loop), cycle, diffusion (inner loop).
 # When true, a tar with the split series replacing the originals is written to
-# stages.clean; tar files with nothing to split are only symlinked.
+# stages.clean; tar files with nothing to split are only symlinked. The split 
+# dicoms can be handled with an appropriate heudiconv heuristic (see 
+# config_aging_exvivo_15T.yml for a working example)
 # When false, stages.clean only holds symlinks to the download-stage tar files.
 # Either way, the files in stages.clean are temporary: Snakemake deletes them
-# once the convert stage no longer needs them.
+# once the convert stage no longer needs them. Use --notemp to retain for 
+# debugging
 # Default: false
 clean_dicom: false
 
