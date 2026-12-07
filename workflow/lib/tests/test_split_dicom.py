@@ -122,9 +122,9 @@ class TestNeedsSplit:
     def test_magnitude_dwi_is_not_split(self):
         assert needs_split(make_header([(DIFFUSION, 360), (SLICE, 200)])) is None
 
-    def test_complex_megre_is_not_split(self):
+    def test_complex_megre_is_split(self):
         header = make_header([(COMPLEX, 2), (COIL, 2), (ECHO, 25), (SLICE, 66)])
-        assert needs_split(header) is None
+        assert needs_split(header) == "complex"
 
     def test_complex_double_samples_is_split(self):
         header = make_header([(COMPLEX, 2), (COIL, 2), (DOUBLE, 2), (SLICE, 66)])
@@ -150,8 +150,8 @@ class TestNeedsSplit:
         dims = [(COMPLEX, 2), (COIL, 2), (DIFFUSION, 360), (SLICE, 66)]
         part1, part2 = make_header(dims), make_header(dims)
         part1.NumberOfFrames, part2.NumberOfFrames = 40000, 30000
-        assert needs_split(part1) is None
-        assert needs_split(part2) is None
+        assert needs_split(part1) == "complex"
+        assert needs_split(part2) == "complex"
         assert "70000 frames" in needs_split([part1, part2])
 
     def test_magnitude_too_many_frames_is_not_split(self):
@@ -268,6 +268,23 @@ class TestSplit:
             for v in frame_values(out)
         ] == [e[1:] for e in expected]
 
+    def test_megre_coil_echo_order(self, tmp_path):
+        # Complex MEGRE: echo stays inside coil, as for diffusion
+        dims = [(COMPLEX, 2), (ECHO, 3), (COIL, 2), (SLICE, 2)]
+        src = make_enhanced_dicom(tmp_path / "in.dcm", dims)
+        written = split_bruker_dicoms([src], tmp_path / "out")
+        assert [p.name for p in written] == [
+            "mri_250002_imaginary.dcm",
+            "mri_250002_real.dcm",
+        ]
+        out = pydicom.dcmread(written[1])
+        labels = [d.DimensionDescriptionLabel for d in out.DimensionIndexSequence]
+        assert labels == ["COMPLEX", "COIL", "ECHO", "SLICE"]
+        assert [tuple(v) for v in div_values(out)] == list(
+            itertools.product([1], range(1, 3), range(1, 4), range(1, 3))
+        )
+        assert tpi_values(out) == [v for v in range(1, 7) for _ in range(2)]
+
     def test_split_by_cycle_when_still_too_big(self, tmp_path, monkeypatch):
         dims = [(COMPLEX, 2), (COIL, 2), (CYCLE, 2), (DIFFUSION, 3), (SLICE, 2)]
         # 24 frames per complex component; allow only 12 per file
@@ -354,18 +371,19 @@ class TestCleanScript:
                 "Study/210003/mri_210003_ds2_imaginary.dcm",
                 "Study/210003/mri_210003_ds1_real.dcm",
                 "Study/210003/mri_210003_ds2_real.dcm",
-                "Study/170005/170005.0001.dcm",
+                "Study/170005/mri_170005_imaginary.dcm",
+                "Study/170005/mri_170005_real.dcm",
             ]
             # Unsplit series are copied unchanged
             with tarfile.open(download_dir / "study.tar") as orig:
-                for name in [names[0], names[-1]]:
+                for name in [names[0]]:
                     assert tf.extractfile(name).read() == orig.extractfile(name).read()
         assert not any(p.name.startswith(".work") for p in out_dir.iterdir())
 
     def test_links_when_nothing_to_split(self, tmp_path):
         download_dir = make_study_tar(
             tmp_path,
-            {"170005": [(COMPLEX, 2), (COIL, 2), (ECHO, 2), (SLICE, 3)]},
+            {"170001": [(ECHO, 2), (SLICE, 3)]},  # magnitude MEGRE
         )
         out_dir = tmp_path / "clean"
         run_clean_script(download_dir, out_dir, clean_dicom=True)

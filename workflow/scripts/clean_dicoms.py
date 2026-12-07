@@ -5,7 +5,7 @@ For each downloaded tar file:
 
 - clean_dicom: false -> symlink the download-stage tar file
 - clean_dicom: true  -> check every series in the tar (header only). If any
-  series needs splitting for dcm2niix (see lib.split_dicom.needs_split),
+  series is complex and so is split (see lib.split_dicom.needs_split),
   write a new tar where those series are replaced by their split files.
   Otherwise symlink the download-stage tar file, as for clean_dicom: false.
 """

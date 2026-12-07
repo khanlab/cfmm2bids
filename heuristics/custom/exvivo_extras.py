@@ -6,7 +6,8 @@ Routing by BIDS suffix of the prefix:
   *_dwi      → bvec/bval delegated to custom.bruker (manages the OGSE), + .bmat
   *_MP2RAGE  → split of the 4D [X,Y,Z,2] into inv-1/inv-2 + JSON sidecars (Bruker parameters)
   *_MTw  → split of the 4D [X,Y,Z,2] into flip-1_mt-off/flip-1_mt-on + JSON sidecars (MagnetizationTransfer)
-  *_MEGRE  → split complex data into part-imag and part-real based on JSON sidecars
+  *_MEGRE  → echo times + volume loop structure in the JSON sidecars
+  *_dwi / *_MEGRE complex data not split by the clean stage → part-real / part-imag
 """
 
 import glob
@@ -106,8 +107,12 @@ def get_float(params: dict, key: str, default=None):
 
 
 def read_method(dcm_path) -> dict | None:
-    """Reads the private tag “Bruker” and returns parse_method(...), or None if it is absent."""
-    H = pydicom.dcmread(str(dcm_path), stop_before_pixels=True, force=True)
+    """Reads the private tag “Bruker” and returns parse_method(...), or None if it is absent.
+    dcm_path may also be an already-read pydicom Dataset."""
+    if isinstance(dcm_path, pydicom.Dataset):
+        H = dcm_path
+    else:
+        H = pydicom.dcmread(str(dcm_path), stop_before_pixels=True, force=True)
     elem = H.get(BRUKER_METHOD_TAG)
     if elem is None or not getattr(elem, "value", None):
         logger.warning("Bruker method tag missing/empty in %s", dcm_path)
@@ -133,6 +138,7 @@ def write_bmat(method: dict, out_basename: str):
         for row in bmat:
             fp.write(" ".join(str(v) for v in row) + " \n")
     logger.info(".bmat written : %s.bmat (%d volumes)", out_basename, bmat.shape[1])
+
 
 def write_custom_dwi(method: dict, out_basename: str):
     """Writes custom sidecar info for the dtiEpiFreeShapes sequence:
@@ -412,74 +418,60 @@ def write_sidecar(sidecar: dict, nii_path: Path):
     logger.info("Sidecar written : %s", json_path)
 
 
-# ── MEGRE complex part correction  ──────────────────────────────────
+# ── Complex part labelling (clean_dicom: false) ──────────────────────────────
 
 
-def relabel_complex_megre(prefix):
-    """dcm2niix splits the complex series into {prefix}1.nii.gz / {prefix}2.nii.gz.
-    Renames them to “part-real” and “part-imag” based on the ImageType in the JSON sidecar
-    (REAL / IMAGINARY), primary source. The suffix number is used solely
-    for cross-checking (reference: 1=imag, 2=real).
+def relabel_complex(prefix) -> list:
+    """Label the real/imaginary outputs of a complex series that was not split.
 
-    prefix ends with ‘_MEGRE’ (e.g., ..._acq-qsm_run-01_MEGRE).
+    With clean_dicom: true, the clean stage splits complex series into one
+    series per component, and the heuristic already names them part-real /
+    part-imag. Otherwise dcm2niix writes {prefix}1.* / {prefix}2.*; these are
+    renamed to {stem}_part-real/imag_{suffix}.* from the ImageType in the JSON
+    sidecar (the number is only cross-checked: 1=imag, 2=real).
+
+    Returns the output prefixes of the series: the renamed ones, plus prefix
+    itself if it was written as a single file.
     """
-    stem = prefix[: -len("_MEGRE")]  # ..._acq-qsm_run-01
-
-    # Expected correspondence: number→portion, for cross-checking only
+    stem, suffix = prefix.rsplit("_", 1)
     expected_by_num = {"1": "imag", "2": "real"}
+    out_prefixes = []
 
-    for nii in sorted(glob.glob(f"{prefix}[0-9]*.nii.gz")):
-        js = nii[: -len(".nii.gz")] + ".json"
-        if not os.path.exists(js):
-            logger.warning(
-                "MEGRE complexe: sidecar absent pour %s ; laissé tel quel", nii
-            )
+    for js in sorted(glob.glob(f"{prefix}[0-9]*.json")):
+        num = js[len(prefix) : -len(".json")]
+        if not num.isdigit():
             continue
-
-        # ── Primary routing: sidecar's ImageType ──────────────────────
-        try:
-            itype = json.load(open(js)).get("ImageType", [])
-        except Exception:
-            logger.exception(
-                "MEGRE complexe: lecture ImageType échouée pour %s ; laissé tel quel",
-                js,
-            )
-            continue
-
+        itype = json.loads(Path(js).read_text(encoding="utf-8")).get("ImageType", [])
         if "REAL" in itype:
             part = "real"
         elif "IMAGINARY" in itype:
             part = "imag"
         else:
             logger.warning(
-                "MEGRE complexe: ImageType=%s sans REAL/IMAGINARY pour %s ; laissé tel quel",
+                "Complex: ImageType=%s without REAL/IMAGINARY for %s ; left as is",
                 itype,
-                os.path.basename(nii),
+                os.path.basename(js),
             )
             continue
+        if expected_by_num.get(num, part) != part:
+            logger.warning(
+                "Complex: %s is part-%s from ImageType but number %s expects "
+                "part-%s ; CHECK.",
+                os.path.basename(js),
+                part,
+                num,
+                expected_by_num[num],
+            )
 
-        # ── Cross-check: suffix number vs. ImageType ─────────────
-        m = re.search(r"_MEGRE(\d+)\.nii\.gz$", nii)
-        if m:
-            exp = expected_by_num.get(m.group(1))
-            if exp is not None and exp != part:
-                logger.warning(
-                    "MEGRE complexe: %s → ImageType dit part-%s mais numéro %s "
-                    "attendait part-%s — CONTRÔLER (correspondance numéro/type incohérente).",
-                    os.path.basename(nii),
-                    part,
-                    m.group(1),
-                    exp,
-                )
+        newbase = f"{stem}_part-{part}_{suffix}"
+        for f in glob.glob(f"{prefix}{num}.*"):
+            os.replace(f, newbase + f[len(prefix) + len(num) :])
+        logger.info("Complex: %s%s → %s", os.path.basename(prefix), num, newbase)
+        out_prefixes.append(newbase)
 
-        newbase = f"{stem}_part-{part}_MEGRE"
-        os.replace(nii, newbase + ".nii.gz")
-        os.replace(js, newbase + ".json")
-        logger.info(
-            "MEGRE complexe: %s → %s.nii.gz",
-            os.path.basename(nii),
-            os.path.basename(newbase),
-        )
+    if Path(f"{prefix}.json").exists():
+        out_prefixes.append(prefix)
+    return out_prefixes
 
 
 def write_megre_echo_times(method, prefix):
@@ -518,6 +510,72 @@ def write_megre_echo_times(method, prefix):
     )
 
 
+# ── Coil / volume loop structure (used by the recon stage) ─────────────────
+
+
+def write_volume_loops(ds, prefixes):
+    """Record how the 4th NIfTI dimension is built, for the recon stage.
+
+    Adds custom sidecar fields:
+      NumberOfCoils    : coils still separate in the data (1 = already combined)
+      VolumeLoopOrder  : loops making up the volumes, outer → inner (e.g. ["COIL", "ECHO"])
+      VolumeLoopSizes  : size of each loop
+
+    The loops are the DimensionIndexSequence dims with more than one value,
+    excluding slices (dim 3) and COMPLEX (dcm2niix writes real/imag to separate
+    files). dcm2niix orders volumes in DimensionIndexSequence order when
+    TemporalPositionIndex is constant (unsplit data) or equals the volume number
+    (data from split_dicom). Fields are only written when the loop sizes match
+    the NIfTI volume count.
+
+    ds       : full DICOM header of the series (pydicom Dataset)
+    prefixes : output prefixes WITHOUT extension, one per NIfTI of the series
+    """
+    labels = [
+        str(d.get("DimensionDescriptionLabel", "")).upper()
+        for d in ds.get("DimensionIndexSequence", [])
+    ]
+    frames = ds.get("PerFrameFunctionalGroupsSequence", [])
+    if not labels or not frames:
+        logger.warning("Volume loops: no dimension info in DICOM ; skip.")
+        return
+    contents = [f.FrameContentSequence[0] for f in frames]
+    divs = [list(c.DimensionIndexValues) for c in contents]
+    order, sizes = [], []
+    for k, label in enumerate(labels):
+        n = len({d[k] for d in divs})
+        if n > 1 and label not in ("COMPLEX", "SLICE", "SLICE PACKAGE"):
+            order.append(label)
+            sizes.append(n)
+    n_tpi = len({c.get("TemporalPositionIndex") for c in contents})
+
+    for prefix in prefixes:
+        nii, js = Path(f"{prefix}.nii.gz"), Path(f"{prefix}.json")
+        if not nii.exists() or not js.exists():
+            logger.warning("Volume loops: NIfTI/sidecar missing for %s ; skip.", prefix)
+            continue
+        shape = nib.load(nii).shape
+        n_vols = shape[3] if len(shape) > 3 else 1
+        if int(np.prod(sizes)) != n_vols or n_tpi not in (1, n_vols):
+            logger.warning(
+                "Volume loops: %s sizes %s (TPI values: %d) do not match %d volumes "
+                "in %s ; fields not written.",
+                order,
+                sizes,
+                n_tpi,
+                n_vols,
+                nii.name,
+            )
+            continue
+        sc = json.loads(js.read_text(encoding="utf-8"))
+        sc["NumberOfCoils"] = sizes[order.index("COIL")] if "COIL" in order else 1
+        sc["VolumeLoopOrder"] = order
+        sc["VolumeLoopSizes"] = sizes
+        _ensure_writable(js)
+        js.write_text(json.dumps(sc, indent=2), encoding="utf-8")
+        logger.info("Volume loops %s %s : %s", order, sizes, nii.name)
+
+
 # ── Hook heudiconv ───────────────────────────────────────────────────────────
 
 
@@ -537,28 +595,27 @@ def custom_callable(prefix, outtypes, item_dicoms):
         dcm = item_dicoms[0]
 
         if suffix == "MEGRE":
-            method = read_method(dcm)
-            relabel_complex_megre(
-                prefix
-            )  # renames {prefix}N → ..._part-real/imag_MEGRE
-            # write TE on the FINAL names produced by the relabel
-            stem = prefix[: -len("_MEGRE")]
-            for part_prefix in sorted(glob.glob(f"{stem}_part-*_MEGRE.json")):
-                write_megre_echo_times(method, part_prefix[: -len(".json")])
-            # also cover the magnitude (not touched by relabel): {prefix} itself
-            if Path(f"{prefix}.json").exists():
-                write_megre_echo_times(method, prefix)
+            ds = pydicom.dcmread(str(dcm), stop_before_pixels=True, force=True)
+            method = read_method(ds)
+            out_prefixes = relabel_complex(prefix) # Does nothing when clean_dicom is true
+            for out_prefix in out_prefixes:
+                write_megre_echo_times(method, out_prefix)
+            write_volume_loops(ds, out_prefixes)
             return
 
         elif suffix == "dwi":
+            ds = pydicom.dcmread(str(dcm), stop_before_pixels=True, force=True)
+            method = read_method(ds)
             bvec, bval = get_bvec_bval(dcm)
-            if bvec is not None:
-                write_bvec_bval(bvec, bval, prefix)
-            method = read_method(dcm)
-            if method:
-                write_bmat(method, prefix)
-                write_custom_dwi(method, prefix)
-            repeat_dwi_per_volume(prefix)
+            out_prefixes = relabel_complex(prefix) # Does nothing when clean_dicom is true
+            for out_prefix in out_prefixes:
+                if bvec is not None:
+                    write_bvec_bval(bvec, bval, out_prefix)
+                if method:
+                    write_bmat(method, out_prefix)
+                    write_custom_dwi(method, out_prefix)
+                repeat_dwi_per_volume(out_prefix)
+            write_volume_loops(ds, out_prefixes)
 
         elif suffix == "MP2RAGE":
             nii = Path(f"{prefix}.nii.gz")

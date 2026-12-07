@@ -42,8 +42,11 @@ def infotodict(seqinfo):
     )
 
     # ── MEGRE ─────────────────────────────────────────────────
-    megre_FA35_complex = create_key(
-        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-megreFA35_MEGRE"
+    megre_FA35_real = create_key(
+        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-megreFA35_part-real_MEGRE"
+    )
+    megre_FA35_imag = create_key(
+        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-megreFA35_part-imag_MEGRE"
     )
 
     # ── MP2RAGE ──────────────────────────────────────────────────────────────
@@ -84,7 +87,8 @@ def infotodict(seqinfo):
         dwi_multidwienc_imag: [],
         dwi_multidwienc_RPE_real: [],
         dwi_multidwienc_RPE_imag: [],
-        megre_FA35_complex: [],
+        megre_FA35_real: [],
+        megre_FA35_imag: [],
         mp2rage_uni: [],
         mp2rage_4d: [],
         mtw: [],
@@ -112,6 +116,9 @@ def infotodict(seqinfo):
         elif "Diff3D_4Shapes_150iso" in s.series_description:
             # look for real or imaginary in image_type for complex data
             # test b0 or RPE has dim3 = 660. actual = 47520. give some buffer incase of test with a few
+            # note: using REAL or IMAGINARY is only needed if clean_dicom: true. 
+            #   If false, there is only one file and dcm2niix splits that into real/imag.
+            #   Recommended to use clean_dicom: true whenever complex bruker data is desired
             if s.dim3 > 2000:
                 if "REAL" in str(s.image_type):
                     info[dwi_multidwienc_real].append(s.series_id)
@@ -125,10 +132,14 @@ def infotodict(seqinfo):
 
         # ── MEGRE ─────────────────────────────────────────────────
         elif "Gre3D_FA35_100iso" in s.series_description:
-            if s.dim3 == 6600:  # Complex acquisition has larger dim3 than mag
-                info[megre_FA35_complex].append(
-                    s.series_id
-                )  # if two complex files are available so it's two reconstruction not a second run
+            # complex data is split into real and imaginary series by the clean stage
+            # note: using REAL or IMAGINARY is only needed if clean_dicom: true. 
+            #   If false, there is only one file and dcm2niix splits that into real/imag.
+            #   Recommended to use clean_dicom: true whenever complex bruker data is desired
+            if "REAL" in str(s.image_type):
+                info[megre_FA35_real].append(s.series_id)
+            elif "IMAGINARY" in str(s.image_type):
+                info[megre_FA35_imag].append(s.series_id)
 
         # ── MP2RAGE ──────────────────────────────────────────────────────────────
         # series_description = "MP2RAGE_2Echo_100iso" (protocol_name = "cfmmMPRAGE").

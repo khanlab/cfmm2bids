@@ -393,12 +393,13 @@ class TestSnakemakeDryRunGradcorrect:
         )
 
 
-def _set_recon(workdir, recon, config_name="test_config.yml"):
-    """Add a recon section to the test config in workdir."""
+def _set_recon(workdir, recon, config_name="test_config.yml", clean_dicom=True):
+    """Add a recon section (and clean_dicom) to the test config in workdir."""
     config_path = workdir / "config" / config_name
     with open(config_path) as f:
         test_config = yaml.safe_load(f)
     test_config["recon"] = recon
+    test_config["clean_dicom"] = clean_dicom
     with open(config_path, "w") as f:
         yaml.dump(test_config, f)
 
@@ -444,6 +445,12 @@ class TestReconDryRun:
             assert f"rule {rule}:" in result.stdout
         assert "derivatives/recon_combine_v1/sub-" in result.stdout
         assert "derivatives/recon_combine_v1/dataset_description.json" in result.stdout
+
+    def test_recon_requires_clean_dicom(self, test_workdir):
+        _set_recon(test_workdir, {"coil_combine": True}, clean_dicom=False)
+        result = _dry_run_all(test_workdir)
+        assert result.returncode != 0
+        assert "requires clean_dicom: true" in result.stderr + result.stdout
 
     def test_recon_before_gradcorrect(self, test_workdir_gradcorrect):
         """Recon reads the fix stage; gradcorrect is then applied to its results."""

@@ -107,6 +107,8 @@ def parse_dimension_organization(ds_header):
             role = "COIL"
         elif ptr_tuple == (0x0018, 0x9117) or "DIFFUSION" in label_up:
             role = "DIFFUSION"
+        elif ptr_tuple == (0x0018, 0x9082) or label_up == "ECHO":
+            role = "ECHO"
         elif ptr_tuple == (0x0020, 0x9056) or "PACKAGE" in label_up:
             role = "SLICE_PACKAGE"
         elif ptr_tuple == (0x0020, 0x9057) or label_up == "SLICE":
@@ -139,12 +141,12 @@ def parse_dimension_organization(ds_header):
 
 def needs_split(headers) -> str | None:
     """
-    Decide whether a series must be split before dcm2niix can convert it.
+    Decide whether a series is split before dcm2niix converts it.
 
     ``headers`` is the header of each file in the series (or a single header).
-    Only complex series are considered. Returns a short reason if the series
-    has double samples, a CYCLE dimension, or more frames in total than
-    dcm2niix supports; otherwise None.
+    Every complex series is split, so all complex data (DWI, MEGRE, ...) reach
+    dcm2niix the same way: one series per complex component, with coil as the
+    outer volume loop. Returns a short reason for complex series, else None.
     """
     if not isinstance(headers, list | tuple):
         headers = [headers]
@@ -158,7 +160,7 @@ def needs_split(headers) -> str | None:
     n_frames = sum(int(getattr(h, "NumberOfFrames", 1)) for h in headers)
     if n_frames > DCM2NIIX_MAX_FRAMES:
         return f"complex with {n_frames} frames (> {DCM2NIIX_MAX_FRAMES})"
-    return None
+    return "complex"
 
 
 def get_pixel_data_offset(fp, is_implicit_vr, is_little_endian):
@@ -199,9 +201,10 @@ def output_dim_order(dim_map, split_roles):
     Order of dimensions (as indices into dim_map) for the output files.
 
     Split dimensions come first (they are all 1 in an output file), then COIL,
-    CYCLE, any other dimension, DIFFUSION, and finally SLICE_PACKAGE and SLICE.
-    dcm2niix sorts frames by DimensionIndexValues in this order, so volumes are
-    ordered with coil as the outer loop and diffusion as the inner loop.
+    CYCLE, any other dimension (e.g. ECHO), DIFFUSION, and finally SLICE_PACKAGE
+    and SLICE. dcm2niix sorts frames by DimensionIndexValues in this order, so
+    volumes are ordered with coil as the outer loop and diffusion as the inner
+    loop.
     """
 
     def rank(d):

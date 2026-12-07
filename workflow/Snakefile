@@ -46,6 +46,12 @@ if isinstance(recon_config, list):  # also accept a list of single-key mappings
 coil_combine = recon_config.get("coil_combine", False)
 dsamp_combine = recon_config.get("dsamp_combine", False)
 use_recon = coil_combine or dsamp_combine
+if use_recon and not clean_dicom:
+    # recon relies on the clean stage splitting complex data, so that every
+    # complex series has coils as the outer volume loop
+    raise ValueError(
+        "recon (coil_combine / dsamp_combine) requires clean_dicom: true"
+    )
 recon_bids_dir = final_bids_dir / "derivatives" / f"recon_combine_v{RECON_VERSION}"
 
 # Gradient nonlinearity correction settings
@@ -314,11 +320,10 @@ rule clean_dicoms:
     """
     Prepare the DICOM tar files that are passed to heudiconv.
 
-    - clean_dicom: true  -> complex series that dcm2niix cannot convert (double
-      samples, CYCLE dimension, or > 65535 frames) are split by complex
-      component and double sample (and cycle, if still > 65535 frames), and a
-      new tar is written with the split files in place of the originals. Tar
-      files with nothing to split are symlinked instead.
+    - clean_dicom: true  -> complex series are split by complex component and
+      double sample (and cycle, if still > 65535 frames), with coil as the outer
+      volume loop, and a new tar is written with the split files in place of
+      the originals. Tar files with nothing to split are symlinked instead.
     - clean_dicom: false -> symlink the download-stage tar file(s)
 
     Output is temp(), so it is removed once heudiconv no longer needs it.

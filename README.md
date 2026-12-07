@@ -57,12 +57,12 @@ Output:
 ### 3b. Clean Stage (`results/2b_clean`)
 Prepares the DICOM tar files that the convert stage reads. This is controlled by `clean_dicom` in the config (default: `false`):
 
-- `clean_dicom: true`: every series in the downloaded tar is checked (header only). Complex (real/imaginary) Bruker series that dcm2niix (called by heudiconv) cannot convert are split:
+- `clean_dicom: true`: every series in the downloaded tar is checked (header only), and every complex (real/imaginary) Bruker series is split. This gives all complex data (DWI, MEGRE, ...) the same layout, and fixes series that dcm2niix (called by heudiconv) cannot convert:
   - series with double samples (dcm2niix fails with "No valid DICOM images were found")
   - series with more than 65535 frames in total, i.e. slices × all higher dimensions, across all files of the series (dcm2niix fails with "Too many slices to track dimensions")
   - series with a CYCLE dimension (Bruker stores the cycle number in `TemporalPositionIndex`, which dcm2niix takes as the number of volumes, so coils and diffusion directions end up stacked in the slice dimension)
 
-  Each such series is split into one series per complex component and double sample, keeping coils together. If a file would still have more than 65535 frames, it is also split by cycle; if that is still not enough, the stage fails with an error. In each split file the volumes are ordered with coil as the outer loop, then cycle, then diffusion as the inner loop, and `TemporalPositionIndex` is set to the volume number so dcm2niix gets the volume count right. A new tar is written to `dicoms/sub-*/ses-*/` with the split files in place of the originals. Tar files with nothing to split are symlinked, as for `clean_dicom: false`. The splitting code is in `workflow/lib/split_dicom.py`, which can also be run on its own: `python workflow/lib/split_dicom.py <input_dir> <output_dir>`.
+  Each complex series is split into one series per complex component and double sample, keeping coils together. If a file would still have more than 65535 frames, it is also split by cycle; if that is still not enough, the stage fails with an error. In each split file the volumes are ordered with coil as the outer loop, then cycle, then echo (or any other dimension), then diffusion as the inner loop, and `TemporalPositionIndex` is set to the volume number so dcm2niix gets the volume count right. A new tar is written to `dicoms/sub-*/ses-*/` with the split files in place of the originals. Tar files with nothing to split are symlinked, as for `clean_dicom: false`. The splitting code is in `workflow/lib/split_dicom.py`, which can also be run on its own: `python workflow/lib/split_dicom.py <input_dir> <output_dir>`.
 - `clean_dicom: false`: `dicoms/sub-*/ses-*/` only contains symlinks to the download-stage tar files
 
 Outputs from this stage are marked `temp()`, so Snakemake deletes them once the convert stage has finished with them.
@@ -108,7 +108,7 @@ recon:
   dsamp_combine: true   # default: false
 ```
 
-The recon stage runs per subject/session on the uncorrected fix-stage data. When gradcorrect is enabled, it is then applied to the recon results (written to `results/5_gradcorr/recon/bids-staging/`), and those are what go to the derivatives dataset. Coil combination always runs before double-sample combination; when both are enabled, only the final result (after both) is kept. The recon code is in `workflow/scripts/recon_combine.py`.
+The recon stage requires `clean_dicom: true` (the workflow stops with an error otherwise), so that all complex data have coils as the outer volume loop. It runs per subject/session on the uncorrected fix-stage data. When gradcorrect is enabled, it is then applied to the recon results (written to `results/5_gradcorr/recon/bids-staging/`), and those are what go to the derivatives dataset. Coil combination always runs before double-sample combination; when both are enabled, only the final result (after both) is kept. The recon code is in `workflow/scripts/recon_combine.py`.
 
 Outputs:
 - `bids-staging/sub-*/ses-*/` - Recon results per subject/session (intermediate)

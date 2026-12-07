@@ -431,6 +431,7 @@ post_convert_fixes:
 # enabled only the final result is kept.
 # Results are written to <final_bids_dir>/derivatives/recon_combine_v<version>,
 # where the version is RECON_VERSION in workflow/Snakefile.
+# Requires clean_dicom: true (see the clean stage section).
 # Default: both false (recon stage not run)
 recon:
   coil_combine: false
@@ -465,13 +466,14 @@ gradcorrect:
 # ============================================================================
 # CLEAN STAGE (OPTIONAL)
 # ============================================================================
-# Clean the downloaded DICOMs before conversion, for cases where dcm2niix
-# (called by heudiconv) fails on the raw data. This applies to complex
-# (real/imaginary) Bruker series that have double samples, a CYCLE dimension,
-# or more than 65535 frames (slices x all higher dimensions). These are split
-# into one series per complex component and double sample (and also per cycle
-# if needed to stay under 65535 frames). Coils are kept together; volumes are
-# ordered coil (outer loop), cycle, diffusion (inner loop).
+# Clean the downloaded DICOMs before conversion. Every complex (real/imaginary)
+# Bruker series is split into one series per complex component and double
+# sample (and also per cycle if needed to stay under dcm2niix's limit of 65535
+# frames). This fixes series dcm2niix (called by heudiconv) fails on (double
+# samples, a CYCLE dimension, or > 65535 frames), and gives all complex data
+# (DWI, MEGRE, ...) the same layout: coils are kept together, and volumes are
+# ordered coil (outer loop), cycle, echo/other, diffusion (inner loop).
+# Required by the recon stage.
 # When true, a tar with the split series replacing the originals is written to
 # stages.clean; tar files with nothing to split are only symlinked. The split
 # dicoms can be handled with an appropriate heudiconv heuristic (see
