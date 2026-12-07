@@ -29,16 +29,16 @@ def infotodict(seqinfo):
         "sub-{subject}/{session}/dwi/sub-{subject}_{session}_dwi"
     )
     dwi_multidwienc_real = create_key(
-        "sub-{subject}/{session}/dwi/sub-{subject}_{session}_acq-dtiEpiFreeShapesDS{item:01d}_part-real_dir-PA_dwi"
+        "sub-{subject}/{session}/dwi/sub-{subject}_{session}_acq-dtiEpiFreeShapesDS{item:01d}_dir-PA_part-real_dwi"
     )
     dwi_multidwienc_imag = create_key(
-        "sub-{subject}/{session}/dwi/sub-{subject}_{session}_acq-dtiEpiFreeShapesDS{item:01d}_part-imag_dir-PA_dwi"
+        "sub-{subject}/{session}/dwi/sub-{subject}_{session}_acq-dtiEpiFreeShapesDS{item:01d}_dir-PA_part-imag_dwi"
     )
     dwi_multidwienc_RPE_real = create_key(
-        "sub-{subject}/{session}/dwi/sub-{subject}_{session}_acq-dtiEpiFreeShapesDS{item:01d}_part-real_dir-AP_dwi"
+        "sub-{subject}/{session}/dwi/sub-{subject}_{session}_acq-dtiEpiFreeShapesDS{item:01d}_dir-AP_part-real_dwi"
     )
     dwi_multidwienc_RPE_imag = create_key(
-        "sub-{subject}/{session}/dwi/sub-{subject}_{session}_acq-dtiEpiFreeShapesDS{item:01d}_part-imag_dir-AP_dwi"
+        "sub-{subject}/{session}/dwi/sub-{subject}_{session}_acq-dtiEpiFreeShapesDS{item:01d}_dir-AP_part-imag_dwi"
     )
 
     # ── MEGRE QSM (9 echoes) ─────────────────────────────────────────────────
