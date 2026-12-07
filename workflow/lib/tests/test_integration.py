@@ -57,6 +57,8 @@ def _make_test_workdir(tmp_path, config_filename):
     config_dst = workdir / "config" / config_filename
     config_dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy(config_src, config_dst)
+    # Recon defaults (e.g. quad coils) are read from config/recon.yml
+    shutil.copy(repo_root / "config" / "recon.yml", workdir / "config" / "recon.yml")
 
     # Create pre-populated query results
     query_dir = workdir / "test_results" / "0_query"
@@ -441,9 +443,12 @@ class TestReconDryRun:
             "recon_combine",
             "assemble_recon_bids",
             "recon_dataset_description",
+            "subject_report_recon",
+            "aggregate_report_recon",
         ):
             assert f"rule {rule}:" in result.stdout
-        assert "derivatives/recon_combine_v1/sub-" in result.stdout
+        assert "4b_recon/assembled/sub-" in result.stdout
+        assert "4b_recon/qc/aggregate_report.html" in result.stdout
         assert "derivatives/recon_combine_v1/dataset_description.json" in result.stdout
 
     def test_recon_requires_clean_dicom(self, test_workdir):

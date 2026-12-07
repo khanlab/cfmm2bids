@@ -1,0 +1,12 @@
+# Default options for the recon stage (see the "RECON STAGE" section of
+# config/config.yml). Any option under `recon:` in your own config overrides
+# the default here.
+
+recon:
+  # Receive coils that are QUAD coils: their two channels are combined with
+  # combinetype=1 (no spatial variation in receiver sensitivity). Any other coil
+  # is combined with combinetype=2 (receiver sensitivities estimated from the
+  # data). Names must match "CoilString" in the JSON sidecars exactly.
+  # Only add a coil here if it really is a quad coil.
+  quad_coils:
+    - "RF RES 650 1H 02"

@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import pandas as pd
+import yaml
 
 from lib.bids_fixes import get_fix_input_status, get_fix_inputs
 from lib.query_filter import (
@@ -43,6 +44,11 @@ RECON_VERSION = 1
 recon_config = config.get("recon") or {}
 if isinstance(recon_config, list):  # also accept a list of single-key mappings
     recon_config = {k: v for item in recon_config for k, v in item.items()}
+# Defaults (e.g. the list of quad coils) come from config/recon.yml in the repo;
+# options under `recon:` in the user config override them
+RECON_DEFAULTS_FILE = Path(workflow.basedir).parent / "config" / "recon.yml"
+with open(RECON_DEFAULTS_FILE) as f:
+    recon_config = {**((yaml.safe_load(f) or {}).get("recon") or {}), **recon_config}
 coil_combine = recon_config.get("coil_combine", False)
 dsamp_combine = recon_config.get("dsamp_combine", False)
 use_recon = coil_combine or dsamp_combine
@@ -156,16 +162,19 @@ sessions = df[["subject", "session"]].drop_duplicates().session
 # Get unique UIDs for download cache
 unique_uids = df["StudyInstanceUID"].unique().tolist()
 
-# Collect recon derivative targets when any recon option is enabled
+# Collect recon derivative targets when any recon option is enabled.
+# Sessions are tracked with marker files, because sessions with nothing to
+# recon are not written to the derivatives folder.
 _recon_targets = (
     [
         *expand(
-            recon_bids_dir / "sub-{subject}/ses-{session}",
+            stage_recon / "assembled/sub-{subject}_ses-{session}.done",
             zip,
             subject=subjects,
             session=sessions,
         ),
         recon_bids_dir / "dataset_description.json",
+        stage_recon / "qc/aggregate_report.html",
     ]
     if use_recon
     else []
@@ -664,6 +673,9 @@ rule gradcorrect:
     shadow:
         "minimal"
     shell:
+        # An empty session (e.g. nothing to recon) is passed through as is
+        'if [ -z "$(ls -A {input.bids_subj_dir})" ]; then '
+        "mkdir -p {output.bids_subj_dir} &> {log}; else "
         "mkdir -p bids_in/sub-{wildcards.subject} &> {log} && "
         "ln -sr {input.dataset_description} bids_in/ &>> {log} && "
         "ln -sr {input.bidsignore} bids_in/ &>> {log} && "
@@ -673,7 +685,7 @@ rule gradcorrect:
         "--grad_coeff_file {params.grad_coeff_file} &>> {log} && "
         "mkdir -p $(dirname {output.bids_subj_dir}) &>> {log} && "
         "mv bids_out/sub-{wildcards.subject}/ses-{wildcards.session} "
-        "{output.bids_subj_dir} &>> {log}"
+        "{output.bids_subj_dir} &>> {log}; fi"
 
 
 rule validate_fixed:
@@ -953,8 +965,8 @@ rule recon_combine:
     Runs per subject/session on the uncorrected fix-stage data; when gradcorrect
     is enabled it is applied afterwards to the recon results (gradcorrect_recon).
     Coil combination always runs before double-sample combination; when both
-    are enabled only the final result is kept. Only used when
-    recon.coil_combine or recon.dsamp_combine is true.
+    are enabled only the final result is kept. Only reconned series are
+    written. Only used when recon.coil_combine or recon.dsamp_combine is true.
     """
     input:
         bids_subj_dir=stage_fix / "bids-staging/sub-{subject}/ses-{session}",
@@ -962,9 +974,13 @@ rule recon_combine:
         bids_subj_dir=directory(
             stage_recon / "bids-staging/sub-{subject}/ses-{session}"
         ),
+        qc_figs=directory(stage_recon / "qc/sub-{subject}/ses-{session}/figs"),
+        qc_summary=stage_recon
+        / "qc/sub-{subject}/ses-{session}/sub-{subject}_ses-{session}_recon.json",
     params:
         coil_combine=coil_combine,
         dsamp_combine=dsamp_combine,
+        quad_coils=recon_config.get("quad_coils") or [],
     log:
         "logs/recon_combine/sub-{subject}_ses-{session}.log",
     threads: 1
@@ -991,12 +1007,17 @@ use rule gradcorrect as gradcorrect_recon with:
 rule assemble_recon_bids:
     """
     Copy the recon results for one session into the derivatives folder
-    (gradient corrected if gradcorrect is enabled).
+    (gradient corrected if gradcorrect is enabled). Sessions with nothing
+    reconned are not written, so everything in the derivatives folder has
+    been reconned. The output is a marker file.
     """
     input:
         bids_subj_dir=stage_recon_final / "bids-staging/sub-{subject}/ses-{session}",
     output:
-        bids_subj_dir=directory(recon_bids_dir / "sub-{subject}/ses-{session}"),
+        touch(stage_recon / "assembled/sub-{subject}_ses-{session}.done"),
+    params:
+        dst=lambda wildcards: recon_bids_dir
+        / f"sub-{wildcards.subject}/ses-{wildcards.session}",
     threads: 1
     resources:
         mem_mb=4000,
@@ -1005,7 +1026,62 @@ rule assemble_recon_bids:
     log:
         "logs/assemble_recon_bids/sub-{subject}_ses-{session}.log",
     shell:
-        "cp -RL {input.bids_subj_dir} {output.bids_subj_dir} &> {log}"
+        "rm -rf {params.dst} &> {log} && "
+        'if [ -n "$(ls -A {input.bids_subj_dir})" ]; then '
+        "mkdir -p $(dirname {params.dst}) &>> {log} && "
+        "cp -RL {input.bids_subj_dir} {params.dst} &>> {log}; fi"
+
+
+rule subject_report_recon:
+    """Generate the recon QC report for a single subject/session"""
+    input:
+        summary=stage_recon
+        / "qc/sub-{subject}/ses-{session}/sub-{subject}_ses-{session}_recon.json",
+        figs=stage_recon / "qc/sub-{subject}/ses-{session}/figs",
+    output:
+        html_report=stage_recon
+        / "qc/sub-{subject}/ses-{session}/sub-{subject}_ses-{session}_report.html",
+    params:
+        recon_defaults_file="config/recon.yml",
+    log:
+        "logs/subject_report_recon/sub-{subject}_ses-{session}.log",
+    threads: 1
+    resources:
+        mem_mb=4000,
+        runtime=10,
+    script:
+        "scripts/generate_recon_report.py"
+
+
+rule aggregate_report_recon:
+    """Generate the recon QC report linking all subject reports, with warnings"""
+    input:
+        summaries=expand(
+            stage_recon
+            / "qc/sub-{subject}/ses-{session}/sub-{subject}_ses-{session}_recon.json",
+            zip,
+            subject=subjects,
+            session=sessions,
+        ),
+        subject_reports=expand(
+            stage_recon
+            / "qc/sub-{subject}/ses-{session}/sub-{subject}_ses-{session}_report.html",
+            zip,
+            subject=subjects,
+            session=sessions,
+        ),
+    output:
+        html_report=stage_recon / "qc/aggregate_report.html",
+    params:
+        recon_defaults_file="config/recon.yml",
+    log:
+        "logs/aggregate_report/aggregate_report_recon.log",
+    threads: 1
+    resources:
+        mem_mb=4000,
+        runtime=10,
+    script:
+        "scripts/generate_recon_report.py"
 
 
 rule recon_dataset_description:

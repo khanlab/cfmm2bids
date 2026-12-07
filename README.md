@@ -110,8 +110,16 @@ recon:
 
 The recon stage requires `clean_dicom: true` (the workflow stops with an error otherwise), so that all complex data have coils as the outer volume loop. It runs per subject/session on the uncorrected fix-stage data. When gradcorrect is enabled, it is then applied to the recon results (written to `results/5_gradcorr/recon/bids-staging/`), and those are what go to the derivatives dataset. Coil combination always runs before double-sample combination; when both are enabled, only the final result (after both) is kept. The recon code is in `workflow/scripts/recon_combine.py`.
 
+Only reconned series are written: anything in the derivatives dataset has been reconned, and sessions with nothing to recon are left out. For other data, use the main BIDS dataset.
+
+Defaults for the recon options are in `config/recon.yml`; any option under `recon:` in your config overrides them.
+
+**Coil combination** (`coil_combine`) uses `workflow/lib/rcvr_coil_combine.py`. A series is combined when its JSON sidecar shows separate coils, with coil as the outer volume loop (`NumberOfCoils`, `VolumeLoopOrder` and `VolumeLoopSizes`, written by the heudiconv hook in `heuristics/custom/exvivo_extras.py`), and both its `part-real` and `part-imag` files exist. Coils named in `quad_coils` in `config/recon.yml` (matched against `CoilString` in the sidecar) are combined as quad coils (combinetype 1); any other coil has its receiver sensitivities estimated from the data (combinetype 2). 2D or 3D processing comes from `MRAcquisitionType`. The combined data are written as float32 `part-real`/`part-imag` files, normalized to the noise standard deviation by prewhitening. The sidecar records the combination (`CoilCombination`), and per-volume DWI files (`.bval`, `.bvec`, `.bmat`, `.shapeperdir`, `.freqs`) are trimmed to one coil's worth of volumes.
+
 Outputs:
 - `bids-staging/sub-*/ses-*/` - Recon results per subject/session (intermediate)
+- `qc/sub-*/ses-*/sub-*_ses-*_report.html` - Recon QC report per session, with the QA figure of each combined series
+- `qc/aggregate_report.html` - Links to all session reports, with a warning box listing series that were skipped, and coils not in the quad coil list. A series that should combine (separate coils, coil as the outer loop, both parts present) but then fails makes the job fail. Only add a coil to `quad_coils` in `config/recon.yml` if it really is a quad coil.
 - `<final_bids_dir>/derivatives/recon_combine_v<version>/` - Final recon derivatives dataset (gradient corrected if gradcorrect is enabled), with its own `dataset_description.json`. The version is set by `RECON_VERSION` in `workflow/Snakefile`, and is increased when the recon algorithms change so that results from different versions are kept apart.
 
 The `recon` target rule runs everything up to and including this stage.

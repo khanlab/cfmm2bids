@@ -1,5 +1,5 @@
 """
-Snakemake script for the recon stage (after the fix stage, and gradcorrect if enabled).
+Snakemake script for the recon stage (after the fix stage, and before gradcorrect).
 
 Combines coils and/or double samples for one subject/session:
 
@@ -9,29 +9,219 @@ Combines coils and/or double samples for one subject/session:
 Coil combination always runs first. When both are enabled, the coil-combined
 files are written to a temporary folder, double samples are then combined
 from there, and only the final result is kept in the output folder.
+
+Only reconned series are written to the output, so everything in the recon
+derivatives has been reconned. A QC summary of every series considered (and
+the QA figures) is written to the session's qc folder for the recon reports.
 """
 
 # ruff: noqa: E402
 
+import json
 import shutil
 import tempfile
 from pathlib import Path
 
+import nibabel as nib
+import numpy as np
 from lib import utils
 
 log_file = snakemake.log[0] if snakemake.log else None
 logger = utils.setup_logger(log_file)
 
+from lib.rcvr_coil_combine import combine_coils
 
-def coil_combine(in_dir: Path, out_dir: Path) -> None:
+# DWI files with one entry per volume (repeated per coil and cycle by the
+# heudiconv hook); they are trimmed to one coil's worth of entries
+PER_VOLUME_EXTS = (".bval", ".bvec", ".bmat", ".shapeperdir", ".freqs")
+
+
+def series_files(json_path: Path) -> list:
+    """All files of a series: those sharing the JSON sidecar's name."""
+    stem = json_path.name[: -len(".json")]
+    return sorted(p for p in json_path.parent.iterdir() if p.name.split(".")[0] == stem)
+
+
+def to_combine_layout(data, order, sizes):
+    """
+    Reshape (x, y, z, volumes) to the layout combine_coils expects:
+    (x, y, z, main loop, repetition loop, coil).
+
+    Volumes are built from the loops in `order` (outer -> inner), with COIL
+    first. CYCLE is the repetition loop; any other loops (e.g. DIFFUSION, ECHO)
+    are merged into the main loop. Returns the array and the loop indices
+    needed to restore the volume order afterwards.
+    """
+    x, y, z = data.shape[:3]
+    inner = list(range(1, len(order)))
+    main = [k for k in inner if order[k] != "CYCLE"]
+    rep = [k for k in inner if order[k] == "CYCLE"]
+    data = data.reshape(x, y, z, *sizes)
+    data = data.transpose([0, 1, 2, *[3 + k for k in main + rep], 3])
+    n_main = int(np.prod([sizes[k] for k in main]))
+    n_rep = sizes[rep[0]] if rep else 1
+    data = np.ascontiguousarray(data).reshape(x, y, z, n_main, n_rep, sizes[0])
+    return data, (main, rep)
+
+
+def from_combine_layout(data, order, sizes, loops):
+    """Inverse of to_combine_layout for the combined (coil-free) data."""
+    main, rep = loops
+    x, y, z = data.shape[:3]
+    data = data.reshape(x, y, z, *[sizes[k] for k in main + rep])
+    inner = list(range(1, len(order)))
+    data = data.transpose([0, 1, 2, *[3 + (main + rep).index(k) for k in inner]])
+    return data.reshape(x, y, z, -1)
+
+
+def load_complex(real_path: Path, imag_path: Path):
+    """Load a part-real / part-imag pair as one complex64 array."""
+    real_img = nib.load(real_path)
+    data = np.empty(real_img.shape, dtype=np.complex64)
+    data.real = real_img.get_fdata(dtype=np.float32)
+    data.imag = nib.load(imag_path).get_fdata(dtype=np.float32)
+    return data, real_img
+
+
+def write_part(src_json, in_dir, out_dir, part_data, ref_img, n_coils, json_updates):
+    """Write one combined part (NIfTI, JSON and its other files) to out_dir."""
+    n_vols_in = int(np.prod(json.loads(src_json.read_text())["VolumeLoopSizes"]))
+    for src in series_files(src_json):
+        dst = out_dir / src.relative_to(in_dir)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if src.name.endswith(".nii.gz"):
+            img = nib.Nifti1Image(part_data, ref_img.affine, ref_img.header)
+            img.set_data_dtype(np.float32)
+            img.header.set_slope_inter(1, 0)
+            nib.save(img, dst)
+        elif src.suffix == ".json":
+            sidecar = json.loads(src.read_text())
+            sidecar.update(json_updates)
+            dst.write_text(json.dumps(sidecar, indent=2))
+        elif src.suffix in PER_VOLUME_EXTS:
+            # Coils are the outer loop, so the first block is one coil's worth
+            n_keep = n_vols_in // n_coils
+            rows = [
+                line.split() for line in src.read_text().splitlines() if line.strip()
+            ]
+            dst.write_text(
+                "".join(
+                    " ".join(row[:n_keep] if len(row) == n_vols_in else row) + " \n"
+                    for row in rows
+                )
+            )
+        else:
+            shutil.copy2(src, dst)
+
+
+def coil_combine(in_dir: Path, out_dir: Path, qc: dict) -> None:
     """
     Combine coils for the series in in_dir (a BIDS sub-*/ses-* folder), and
     write the results to out_dir, keeping the same relative paths.
+
+    A series is combined when its JSON sidecar has NumberOfCoils > 1 with COIL
+    as the outer volume loop (VolumeLoopOrder, written by the heudiconv hook),
+    and both its part-real and part-imag files exist; otherwise it is skipped
+    (and reported in the QC). If such a series then fails to combine, the job
+    fails. One entry per series is added to qc["series"] for the QC reports.
     """
-    raise NotImplementedError("coil_combine is not implemented yet")
+    quad_coils = set(qc["quad_coils"])
+    real_jsons = sorted(
+        p
+        for p in in_dir.rglob("*_part-real_*.json")
+        if json.loads(p.read_text()).get("NumberOfCoils", 1) > 1
+    )
+    for real_json in real_jsons:
+        sidecar = json.loads(real_json.read_text())
+        imag_json = real_json.with_name(
+            real_json.name.replace("_part-real_", "_part-imag_")
+        )
+        name = str(real_json.relative_to(in_dir))[: -len(".json")]
+        name = name.replace("_part-real", "")
+        order = sidecar.get("VolumeLoopOrder", [])
+        sizes = sidecar.get("VolumeLoopSizes", [])
+        n_coils = sidecar["NumberOfCoils"]
+        coil = sidecar.get("CoilString", "unknown")
+        acq_type = sidecar.get("MRAcquisitionType")
+        entry = {
+            "series": name,
+            "coil": coil,
+            "quad_coil_listed": coil in quad_coils,
+            "n_coils": n_coils,
+            "loops": order,
+            "loop_sizes": sizes,
+            "mr_acquisition_type": acq_type,
+            "warnings": [],
+        }
+        qc["series"].append(entry)
+
+        reason = None
+        if not order or order[0] != "COIL":
+            reason = f"COIL is not the outer volume loop (VolumeLoopOrder: {order})"
+        elif not imag_json.exists():
+            reason = f"no part-imag file ({imag_json.name})"
+        elif acq_type not in ("2D", "3D"):
+            reason = f"unknown MRAcquisitionType: {acq_type}"
+        if reason:
+            entry.update(status="skipped", reason=reason)
+            logger.warning(f"{name}: skipped, {reason}")
+            continue
+
+        combine_type = 1 if coil in quad_coils else 2
+        if combine_type == 1 and n_coils != 2:
+            combine_type = 2
+            entry["warnings"].append(
+                f"coil is listed as a quad coil but has {n_coils} channels; "
+                "combined with combinetype=2"
+            )
+        acq_dim = 2 if acq_type == "2D" else 3
+        fig = qc["figs_dir"] / f"{Path(name).name}.png"
+        entry.update(combine_type=combine_type, acq_dim=acq_dim)
+        logger.info(
+            f"{name}: combining {n_coils} coils ({coil}), combinetype={combine_type}, "
+            f"acqDim={acq_dim}, loops {order} {sizes}"
+        )
+        # Everything indicates this series can be combined, so a failure here
+        # fails the job
+        try:
+            data, ref_img = load_complex(
+                real_json.with_name(real_json.name[: -len(".json")] + ".nii.gz"),
+                imag_json.with_name(imag_json.name[: -len(".json")] + ".nii.gz"),
+            )
+            data, loops = to_combine_layout(data, order, sizes)
+            data = combine_coils(data, combine_type, acq_dim, qa_fig_name=str(fig))
+            data = from_combine_layout(data, order, sizes, loops)
+        except Exception as e:
+            raise RuntimeError(f"{name}: coil combination failed") from e
+
+        json_updates = {
+            "NumberOfCoils": 1,
+            "VolumeLoopOrder": order[1:],
+            "VolumeLoopSizes": sizes[1:],
+            "CoilCombination": {
+                "CombineType": combine_type,
+                "QuadCoil": combine_type == 1,
+                "Prewhitened": True,
+                "NumberOfCoilsCombined": n_coils,
+            },
+        }
+        for src_json, part in [(real_json, data.real), (imag_json, data.imag)]:
+            write_part(
+                src_json,
+                in_dir,
+                out_dir,
+                np.ascontiguousarray(part, dtype=np.float32),
+                ref_img,
+                n_coils,
+                json_updates,
+            )
+        del data
+        entry.update(
+            status="combined", figure=f"figs/{fig.name}" if fig.exists() else None
+        )
 
 
-def dsamp_combine(in_dir: Path, out_dir: Path) -> None:
+def dsamp_combine(in_dir: Path, out_dir: Path, qc: dict) -> None:
     """
     Combine double samples for the series in in_dir (a BIDS sub-*/ses-* folder),
     and write the results to out_dir, keeping the same relative paths.
@@ -42,6 +232,8 @@ def dsamp_combine(in_dir: Path, out_dir: Path) -> None:
 def main():
     in_dir = Path(snakemake.input.bids_subj_dir)
     out_dir = Path(snakemake.output.bids_subj_dir)
+    figs_dir = Path(snakemake.output.qc_figs)
+    figs_dir.mkdir(parents=True, exist_ok=True)
 
     steps = [
         step
@@ -54,8 +246,17 @@ def main():
     if not steps:
         raise ValueError("recon_combine ran with no recon option enabled")
 
+    qc = {
+        "subject": snakemake.wildcards.subject,
+        "session": snakemake.wildcards.session,
+        "steps": [step.__name__ for step in steps],
+        "quad_coils": list(snakemake.params.quad_coils),
+        "figs_dir": figs_dir,
+        "series": [],
+    }
+
     # Intermediate results go to a temporary folder next to the output
-    out_dir.parent.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
     tmp_dir = Path(tempfile.mkdtemp(prefix=f".tmp_{out_dir.name}_", dir=out_dir.parent))
     try:
         src = in_dir
@@ -63,10 +264,13 @@ def main():
             dst = out_dir if i == len(steps) - 1 else tmp_dir / step.__name__
             dst.mkdir(parents=True, exist_ok=True)
             logger.info(f"{step.__name__}: {src} -> {dst}")
-            step(src, dst)
+            step(src, dst, qc)
             src = dst
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    qc["figs_dir"] = str(figs_dir)
+    Path(snakemake.output.qc_summary).write_text(json.dumps(qc, indent=2))
 
 
 main()

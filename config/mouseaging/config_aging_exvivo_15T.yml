@@ -76,7 +76,7 @@ clean_dicom: true # complex bruker DWI in this acquisition, so we need this
 # Combine coils and/or double samples (recon stage); results go to
 # <final_bids_dir>/derivatives/recon_combine_v<version>
 recon:
-  coil_combine: false
+  coil_combine: true
   dsamp_combine: false
 
 # ── Fixes post-conversion ─────────────────────────────────────────────────────

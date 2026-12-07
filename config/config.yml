@@ -430,7 +430,13 @@ post_convert_fixes:
 # recon results afterwards. Coil combination always runs first; when both are
 # enabled only the final result is kept.
 # Results are written to <final_bids_dir>/derivatives/recon_combine_v<version>,
-# where the version is RECON_VERSION in workflow/Snakefile.
+# where the version is RECON_VERSION in workflow/Snakefile. Only reconned
+# series are written there; for anything else, use the main BIDS dataset.
+# QC reports (with the QA figures) are written to stages.recon/qc.
+# coil_combine: combines the coils of complex series with separate coils.
+#   Coils listed as quad coils are combined with combinetype=1, any other coil
+#   with combinetype=2. The list of quad coils ("quad_coils") and other recon
+#   defaults are in config/recon.yml; any option set here overrides them.
 # Requires clean_dicom: true (see the clean stage section).
 # Default: both false (recon stage not run)
 recon:
