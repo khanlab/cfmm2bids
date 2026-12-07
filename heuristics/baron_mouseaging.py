@@ -41,15 +41,9 @@ def infotodict(seqinfo):
         "sub-{subject}/{session}/dwi/sub-{subject}_{session}_acq-dtiEpiFreeShapesDS{item:01d}_dir-AP_part-imag_dwi"
     )
 
-    # ── MEGRE QSM (9 echoes) ─────────────────────────────────────────────────
-    megre_qsm_mag = create_key(
-        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-qsm_part-mag_MEGRE"
-    )
-    megre_qsm_mag_denoised = create_key(
-        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-qsm_rec-denoised_part-mag_MEGRE"
-    )
-    megre_qsm_complex = create_key(
-        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-qsm_run-{item:02d}_MEGRE"
+    # ── MEGRE ─────────────────────────────────────────────────
+    megre_FA35_complex = create_key(
+        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-megreFA35_MEGRE"
     )
 
     # ── MP2RAGE ──────────────────────────────────────────────────────────────
@@ -90,9 +84,7 @@ def infotodict(seqinfo):
         dwi_multidwienc_imag: [],
         dwi_multidwienc_RPE_real: [],
         dwi_multidwienc_RPE_imag: [],
-        megre_qsm_mag: [],
-        megre_qsm_mag_denoised: [],
-        megre_qsm_complex: [],
+        megre_FA35_complex: [],
         mp2rage_uni: [],
         mp2rage_4d: [],
         mtw: [],
@@ -131,17 +123,10 @@ def infotodict(seqinfo):
                 elif "IMAGINARY" in str(s.image_type):
                     info[dwi_multidwienc_RPE_imag].append(s.series_id)
 
-        # ── MEGRE QSM 9-Echo ─────────────────────────────────────────────────
-        elif fnmatch.fnmatch(desc, "Gre3D_QSM_9Echo_ISO100_1A*"):
-            if s.dim3 == 720:
-                if ("megre_mag",) not in seen:
-                    info[megre_qsm_mag].append(s.series_id)
-                    seen.add(("megre_mag",))
-                elif ("megre_mag_denoised",) not in seen:
-                    info[megre_qsm_mag_denoised].append(s.series_id)
-                    seen.add(("megre_mag_denoised",))
-            elif s.dim3 == 2880:
-                info[megre_qsm_complex].append(
+        # ── MEGRE ─────────────────────────────────────────────────
+        elif "Gre3D_FA35_100iso" in s.series_description:
+            if s.dim3 == 6600:  # Complex acquisition has larger dim3 than mag
+                info[megre_FA35_complex].append(
                     s.series_id
                 )  # if two complex files are available so it's two reconstruction not a second run
 
