@@ -237,6 +237,44 @@ def write_custom_dwi(method: dict, out_basename: str):
     )
 
 
+def repeat_dwi_per_volume(out_basename: str):
+    """Repeat the per-direction DWI sidecar files to one entry per volume.
+
+    When a nifti has more volumes than diffusion directions (e.g. coils and
+    cycles of complex data, ordered coil, cycle, then direction as the inner
+    loop), each row of .bval/.bvec/.bmat/.shapeperdir/.freqs is repeated
+    to match the number of volumes.
+    """
+    nii = Path(f"{out_basename}.nii.gz")
+    if not nii.exists():
+        logger.warning("DWI repeat: %s not found ; skip.", nii)
+        return
+    img = nib.load(str(nii))
+    n_vols = img.shape[3] if img.ndim == 4 else 1
+
+    for ext in ("bval", "bvec", "bmat", "shapeperdir", "freqs"):
+        path = Path(f"{out_basename}.{ext}")
+        if not path.exists():
+            continue
+        rows = [line.split() for line in path.read_text().splitlines() if line.strip()]
+        n_dirs = len(rows[0])
+        if n_dirs == n_vols:
+            continue
+        if n_vols % n_dirs:
+            logger.warning(
+                "DWI repeat: %d volumes is not a multiple of %d entries in %s ; skip.",
+                n_vols,
+                n_dirs,
+                path,
+            )
+            continue
+        _ensure_writable(path)
+        path.write_text(
+            "".join(" ".join(row * (n_vols // n_dirs)) + " \n" for row in rows)
+        )
+        logger.info("DWI repeat: %s repeated %dx", path.name, n_vols // n_dirs)
+
+
 # ── Magnetization Transfert: split 4D + rename   ──────────────
 
 
@@ -520,6 +558,7 @@ def custom_callable(prefix, outtypes, item_dicoms):
             if method:
                 write_bmat(method, prefix)
                 write_custom_dwi(method, prefix)
+            repeat_dwi_per_volume(prefix)
 
         elif suffix == "MP2RAGE":
             nii = Path(f"{prefix}.nii.gz")
