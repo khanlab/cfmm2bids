@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -24,6 +25,7 @@ stage_download = Path(stages.get("download", "results/2_download"))
 stage_clean = Path(stages.get("clean", "results/2b_clean"))
 stage_convert = Path(stages.get("convert", "results/3_convert"))
 stage_fix = Path(stages.get("fix", "results/4_fix"))
+stage_recon = Path(stages.get("recon", "results/4b_recon"))
 stage_gradcorr = Path(stages.get("gradcorr", "results/5_gradcorr"))
 
 # Optional DICOM cleaning stage (between download and convert)
@@ -33,6 +35,18 @@ clean_dicom = config.get("clean_dicom", False)
 download_cache = Path(config.get("download_cache", "results/download_cache"))
 
 final_bids_dir = Path(config.get("final_bids_dir", "bids"))
+
+# Recon stage settings (combine coils and/or double samples)
+# Bump RECON_VERSION when the recon algorithms change, so results are written
+# to a new derivatives folder instead of mixing with older versions.
+RECON_VERSION = 1
+recon_config = config.get("recon") or {}
+if isinstance(recon_config, list):  # also accept a list of single-key mappings
+    recon_config = {k: v for item in recon_config for k, v in item.items()}
+coil_combine = recon_config.get("coil_combine", False)
+dsamp_combine = recon_config.get("dsamp_combine", False)
+use_recon = coil_combine or dsamp_combine
+recon_bids_dir = final_bids_dir / "derivatives" / f"recon_combine_v{RECON_VERSION}"
 
 # Gradient nonlinearity correction settings
 gradcorrect_config = config.get("gradcorrect", {})
@@ -52,6 +66,11 @@ create_bids_uncorr = use_gradcorrect and gradcorrect_config.get(
     "create_bids_uncorr", False
 )
 final_bids_uncorr_dir = Path(config.get("final_bids_uncorr_dir", "bids_uncorr"))
+
+# Recon runs on the uncorrected (fix-stage) data. When gradcorrect is enabled,
+# it is then applied to the recon results, and those go to the derivatives.
+stage_recon_gradcorr = stage_gradcorr / "recon"
+stage_recon_final = stage_recon_gradcorr if use_gradcorrect else stage_recon
 
 # ----------
 # 0 - query
@@ -131,6 +150,21 @@ sessions = df[["subject", "session"]].drop_duplicates().session
 # Get unique UIDs for download cache
 unique_uids = df["StudyInstanceUID"].unique().tolist()
 
+# Collect recon derivative targets when any recon option is enabled
+_recon_targets = (
+    [
+        *expand(
+            recon_bids_dir / "sub-{subject}/ses-{session}",
+            zip,
+            subject=subjects,
+            session=sessions,
+        ),
+        recon_bids_dir / "dataset_description.json",
+    ]
+    if use_recon
+    else []
+)
+
 # Collect uncorrected BIDS targets when gradcorrect + create_bids_uncorr are both enabled
 _bids_uncorr_targets = (
     [
@@ -161,6 +195,7 @@ rule all:
         stage_convert / "qc/aggregate_report.html",
         stage_fix / "qc/aggregate_report.html",
         stage_fix / "qc/fix_external_inputs.tsv",
+        _recon_targets,
         _bids_uncorr_targets,
 
 
@@ -183,6 +218,11 @@ rule fix:
     input:
         validator_json=stage_fix / "qc/bids_validator.json",
         aggregate_report=stage_fix / "qc/aggregate_report.html",
+
+
+rule recon:
+    input:
+        _recon_targets,
 
 
 rule qc:
@@ -900,6 +940,105 @@ rule copy_final_bids_uncorr_top_level_files:
         "logs/assemble_final_bids_uncorr/copy_{filename}.log",
     shell:
         "cp {input.src_file} {output.dst_file} &> {log}"
+
+
+rule recon_combine:
+    """
+    Combine coils and/or double samples with custom recon code.
+    Runs per subject/session on the uncorrected fix-stage data; when gradcorrect
+    is enabled it is applied afterwards to the recon results (gradcorrect_recon).
+    Coil combination always runs before double-sample combination; when both
+    are enabled only the final result is kept. Only used when
+    recon.coil_combine or recon.dsamp_combine is true.
+    """
+    input:
+        bids_subj_dir=stage_fix / "bids-staging/sub-{subject}/ses-{session}",
+    output:
+        bids_subj_dir=directory(
+            stage_recon / "bids-staging/sub-{subject}/ses-{session}"
+        ),
+    params:
+        coil_combine=coil_combine,
+        dsamp_combine=dsamp_combine,
+    log:
+        "logs/recon_combine/sub-{subject}_ses-{session}.log",
+    threads: 1
+    resources:
+        mem_mb=32000,
+        runtime=240,
+    script:
+        "scripts/recon_combine.py"
+
+
+use rule gradcorrect as gradcorrect_recon with:
+    input:
+        bids_subj_dir=stage_recon / "bids-staging/sub-{subject}/ses-{session}",
+        dataset_description=stage_fix / "bids-staging/dataset_description.json",
+        bidsignore=stage_fix / "bids-staging/.bidsignore",
+    output:
+        bids_subj_dir=directory(
+            stage_recon_gradcorr / "bids-staging/sub-{subject}/ses-{session}"
+        ),
+    log:
+        "logs/gradcorrect_recon/sub-{subject}_ses-{session}.log",
+
+
+rule assemble_recon_bids:
+    """
+    Copy the recon results for one session into the derivatives folder
+    (gradient corrected if gradcorrect is enabled).
+    """
+    input:
+        bids_subj_dir=stage_recon_final / "bids-staging/sub-{subject}/ses-{session}",
+    output:
+        bids_subj_dir=directory(recon_bids_dir / "sub-{subject}/ses-{session}"),
+    threads: 1
+    resources:
+        mem_mb=4000,
+        runtime=5,
+    localrule: True
+    log:
+        "logs/assemble_recon_bids/sub-{subject}_ses-{session}.log",
+    shell:
+        "cp -RL {input.bids_subj_dir} {output.bids_subj_dir} &> {log}"
+
+
+rule recon_dataset_description:
+    """Write dataset_description.json for the recon derivatives dataset."""
+    output:
+        recon_bids_dir / "dataset_description.json",
+    params:
+        steps=[
+            name
+            for name, on in [
+                ("coil_combine", coil_combine),
+                ("dsamp_combine", dsamp_combine),
+            ]
+            if on
+        ],
+    threads: 1
+    resources:
+        mem_mb=4000,
+        runtime=1,
+    localrule: True
+    run:
+        with open(output[0], "w") as f:
+            json.dump(
+                {
+                    "Name": f"recon_combine_v{RECON_VERSION}",
+                    "BIDSVersion": "1.9.0",
+                    "DatasetType": "derivative",
+                    "GeneratedBy": [
+                        {
+                            "Name": "cfmm2bids recon_combine",
+                            "Version": str(RECON_VERSION),
+                            "Description": "Steps: " + ", ".join(params.steps),
+                        }
+                    ],
+                },
+                f,
+                indent=2,
+            )
 
 
 rule clean:

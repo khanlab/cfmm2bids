@@ -423,10 +423,25 @@ post_convert_fixes:
 #  -
 
 # ============================================================================
+# 5b. RECON STAGE - Combine coils and/or double samples (OPTIONAL)
+# ============================================================================
+# Combine coils and/or double samples with custom recon code. Runs on the
+# uncorrected fix-stage data; if gradcorrect is enabled, it is applied to the
+# recon results afterwards. Coil combination always runs first; when both are
+# enabled only the final result is kept.
+# Results are written to <final_bids_dir>/derivatives/recon_combine_v<version>,
+# where the version is RECON_VERSION in workflow/Snakefile.
+# Default: both false (recon stage not run)
+recon:
+  coil_combine: false
+  dsamp_combine: false
+
+# ============================================================================
 # 6. GRADCORRECT STAGE - Gradient nonlinearity correction (OPTIONAL)
 # ============================================================================
 # Apply gradient nonlinearity correction using the gradcorrect BIDS app.
-# When enabled, this stage runs after the fix stage and the corrected
+# When enabled, this is the last stage: it runs after the fix stage (and is
+# also applied to the recon results, if recon is enabled), and the corrected
 # subject/session directories are used for the final BIDS assembly.
 # Requires Singularity/Apptainer to run the container; pass
 # --use-singularity (or --use-apptainer) to Snakemake when running.
@@ -458,12 +473,12 @@ gradcorrect:
 # if needed to stay under 65535 frames). Coils are kept together; volumes are
 # ordered coil (outer loop), cycle, diffusion (inner loop).
 # When true, a tar with the split series replacing the originals is written to
-# stages.clean; tar files with nothing to split are only symlinked. The split 
-# dicoms can be handled with an appropriate heudiconv heuristic (see 
+# stages.clean; tar files with nothing to split are only symlinked. The split
+# dicoms can be handled with an appropriate heudiconv heuristic (see
 # config_aging_exvivo_15T.yml for a working example)
 # When false, stages.clean only holds symlinks to the download-stage tar files.
 # Either way, the files in stages.clean are temporary: Snakemake deletes them
-# once the convert stage no longer needs them. Use --notemp to retain for 
+# once the convert stage no longer needs them. Use --notemp to retain for
 # debugging
 # Default: false
 clean_dicom: false
@@ -483,6 +498,7 @@ stages:
   clean: "results/2b_clean"       # DICOM tar files passed to convert (temporary)
   convert: "results/3_convert"    # Initial BIDS conversion + QC reports
   fix: "results/4_fix"            # Fixed BIDS dataset
+  recon: "results/4b_recon"       # Coil/double-sample combined data (recon stage)
   gradcorr: "results/5_gradcorr"  # Gradient nonlinearity corrected BIDS dataset
 
 # Centralized download cache (OPTIONAL)

@@ -99,6 +99,24 @@ Outputs:
 - `qc/bids_validator.json` - Post-fix BIDS validation results
 - `qc/aggregate_report.html` - Aggregate QC report including fix provenance
 
+### 5b. Recon Stage (`results/4b_recon`) (optional)
+Combines coils and/or double samples with custom recon code. Enabled in the config with:
+
+```yaml
+recon:
+  coil_combine: true    # default: false
+  dsamp_combine: true   # default: false
+```
+
+The recon stage runs per subject/session on the uncorrected fix-stage data. When gradcorrect is enabled, it is then applied to the recon results (written to `results/5_gradcorr/recon/bids-staging/`), and those are what go to the derivatives dataset. Coil combination always runs before double-sample combination; when both are enabled, only the final result (after both) is kept. The recon code is in `workflow/scripts/recon_combine.py`.
+
+Outputs:
+- `bids-staging/sub-*/ses-*/` - Recon results per subject/session (intermediate)
+- `<final_bids_dir>/derivatives/recon_combine_v<version>/` - Final recon derivatives dataset (gradient corrected if gradcorrect is enabled), with its own `dataset_description.json`. The version is set by `RECON_VERSION` in `workflow/Snakefile`, and is increased when the recon algorithms change so that results from different versions are kept apart.
+
+The `recon` target rule runs everything up to and including this stage.
+
+
 ### 6. Gradcorrect Stage (`results/5_gradcorr`) (optional)
 Applies gradient nonlinearity correction using the [gradcorrect BIDS app](https://github.com/khanlab/gradcorrect).
 Enabled via the `gradcorrect.enable: true` config option. Requires Singularity/Apptainer and a
@@ -106,6 +124,8 @@ gradient coefficient file (`gradcorrect.grad_coeff_file`).
 
 When enabled, the corrected per-subject/session directories replace the fix-stage directories
 as input for the final BIDS assembly.
+If the recon stage is also enabled, gradcorrect is applied to the recon results as well
+(see above).
 
 Outputs:
 - `bids-staging/sub-*/ses-*/` - Gradient-corrected BIDS data per subject/session
@@ -119,7 +139,6 @@ This is useful because:
   the scanner), and these will still be present in the uncorrected dataset.
 
 The uncorrected dataset is written to `final_bids_uncorr_dir` (default: `bids_uncorr`).
-
 
 ### 8. Final Stage (`bids/`)
 Copies the validated and fixed BIDS dataset to the final output directory.
@@ -557,6 +576,7 @@ The workflow provides several target rules for running specific stages:
 - `download`: Run only query, filter, and download stages
 - `convert`: Run through convert stage (includes download, conversion, and QC)
 - `fix`: Run through fix stage (includes all above plus post-conversion fixes)
+- `recon`: Run the recon stage (when `recon.coil_combine` or `recon.dsamp_combine` is enabled)
 
 Example usage:
 ```bash

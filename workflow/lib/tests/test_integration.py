@@ -126,9 +126,9 @@ class TestSnakemakeDryRun:
         )
 
         # Check that dry-run succeeds
-        assert result.returncode == 0, (
-            f"Dry-run failed with stderr:\n{result.stderr}\nstdout:\n{result.stdout}"
-        )
+        assert (
+            result.returncode == 0
+        ), f"Dry-run failed with stderr:\n{result.stderr}\nstdout:\n{result.stdout}"
 
     def test_workflow_dry_run_download_stage(self, test_workdir):
         """Test that download stage dry-run succeeds."""
@@ -292,9 +292,9 @@ class TestDataFixtures:
         fixtures_dir = Path(__file__).parent / "fixtures"
         config_file = fixtures_dir / "test_config_gradcorrect_uncorr.yml"
 
-        assert config_file.exists(), (
-            "test_config_gradcorrect_uncorr.yml fixture should exist"
-        )
+        assert (
+            config_file.exists()
+        ), "test_config_gradcorrect_uncorr.yml fixture should exist"
 
         content = config_file.read_text()
         assert "search_specs" in content
@@ -391,3 +391,73 @@ class TestSnakemakeDryRunGradcorrect:
             f"Gradcorrect+uncorr dry-run failed with stderr:\n{result.stderr}\n"
             f"stdout:\n{result.stdout}"
         )
+
+
+def _set_recon(workdir, recon, config_name="test_config.yml"):
+    """Add a recon section to the test config in workdir."""
+    config_path = workdir / "config" / config_name
+    with open(config_path) as f:
+        test_config = yaml.safe_load(f)
+    test_config["recon"] = recon
+    with open(config_path, "w") as f:
+        yaml.dump(test_config, f)
+
+
+def _dry_run_all(workdir, config_name="test_config.yml"):
+    return subprocess.run(
+        ["snakemake", "--configfile", f"config/{config_name}", "--dry-run", "all"],
+        cwd=workdir,
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.mark.skipif(not SNAKEMAKE_AVAILABLE, reason="Snakemake not available")
+class TestReconDryRun:
+    """Dry-runs of the recon stage (combine coils and/or double samples)."""
+
+    def test_recon_disabled_by_default(self, test_workdir):
+        result = _dry_run_all(test_workdir)
+        assert result.returncode == 0, result.stderr
+        assert "recon_combine" not in result.stdout
+
+    @pytest.mark.parametrize(
+        "recon",
+        [
+            {"coil_combine": True, "dsamp_combine": True},
+            [{"coil_combine": True}, {"dsamp_combine": False}],
+        ],
+        ids=["mapping", "list"],
+    )
+    def test_recon_enabled(self, test_workdir, recon):
+        _set_recon(test_workdir, recon)
+        result = _dry_run_all(test_workdir)
+        assert result.returncode == 0, (
+            f"Recon dry-run failed with stderr:\n{result.stderr}\n"
+            f"stdout:\n{result.stdout}"
+        )
+        for rule in (
+            "recon_combine",
+            "assemble_recon_bids",
+            "recon_dataset_description",
+        ):
+            assert f"rule {rule}:" in result.stdout
+        assert "derivatives/recon_combine_v1/sub-" in result.stdout
+        assert "derivatives/recon_combine_v1/dataset_description.json" in result.stdout
+
+    def test_recon_before_gradcorrect(self, test_workdir_gradcorrect):
+        """Recon reads the fix stage; gradcorrect is then applied to its results."""
+        config_name = "test_config_gradcorrect.yml"
+        _set_recon(test_workdir_gradcorrect, {"coil_combine": True}, config_name)
+        result = _dry_run_all(test_workdir_gradcorrect, config_name)
+        assert result.returncode == 0, (
+            f"Recon+gradcorrect dry-run failed with stderr:\n{result.stderr}\n"
+            f"stdout:\n{result.stdout}"
+        )
+        jobs = result.stdout.split("\n\n")
+        recon_job = next(j for j in jobs if "rule recon_combine:" in j)
+        assert "4_fix/bids-staging/sub-" in recon_job
+        gradcorr_job = next(j for j in jobs if "rule gradcorrect_recon:" in j)
+        assert "4b_recon/bids-staging/sub-" in gradcorr_job
+        assemble_job = next(j for j in jobs if "rule assemble_recon_bids:" in j)
+        assert "5_gradcorr/recon/bids-staging/sub-" in assemble_job

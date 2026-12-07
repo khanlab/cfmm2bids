@@ -39,5 +39,6 @@ stages:
   clean: "test_results/2b_clean"
   convert: "test_results/3_convert"
   fix: "test_results/4_fix"
+  recon: "test_results/4b_recon"
 
 download_cache: "test_results/download_cache"
