@@ -21,6 +21,7 @@ from lib.split_dicom import (
     read_shared_header,
     split_bruker_dicoms,
 )
+from lib.utils import find_tar_files
 
 ENHANCED_MR = "1.2.840.10008.5.1.4.1.1.4.1"
 ROWS, COLS = 4, 3
@@ -198,6 +199,13 @@ class TestSplit:
             assert out.NumberOfFrames == self.n_per_file
             assert out.SeriesDescription == f"Diff3D_ds{ds_idx}"
             assert out.ImageType[3] == comp
+            # Where the file came from, for the metadata stage
+            block = out.private_block(
+                split_dicom.SPLIT_PRIVATE_GROUP, split_dicom.SPLIT_PRIVATE_CREATOR
+            )
+            assert block[split_dicom.SPLIT_SOURCE_SERIES_ELEM].value == 250002
+            assert block[split_dicom.SPLIT_DOUBLE_SAMPLE_ELEM].value == ds_idx
+            assert split_dicom.SPLIT_CYCLE_ELEM not in block
             # Each frame comes from the right complex component / double sample
             complex_idx = 1 if comp == "REAL" else 2
             for value in frame_values(out):
@@ -319,11 +327,10 @@ class TestSplit:
         assert list((tmp_path / "out").iterdir()) == []
 
 
-def run_clean_script(in_dir, out_dir, clean_dicom):
+def run_clean_script(in_dir, out_dir):
     snakemake = SimpleNamespace(
         input=SimpleNamespace(dicoms_dir=str(in_dir)),
         output=SimpleNamespace(dicoms_dir=str(out_dir)),
-        params=SimpleNamespace(clean_dicom=clean_dicom),
         log=[],
     )
     runpy.run_path(
@@ -359,7 +366,7 @@ class TestCleanScript:
             },
         )
         out_dir = tmp_path / "clean"
-        run_clean_script(download_dir, out_dir, clean_dicom=True)
+        run_clean_script(download_dir, out_dir)
 
         out_tar = out_dir / "study.tar"
         assert out_tar.is_file() and not out_tar.is_symlink()
@@ -379,23 +386,16 @@ class TestCleanScript:
                 for name in [names[0]]:
                     assert tf.extractfile(name).read() == orig.extractfile(name).read()
         assert not any(p.name.startswith(".work") for p in out_dir.iterdir())
+        # Later stages use the clean tar in place of the downloaded one
+        assert find_tar_files(download_dir, out_dir) == [out_tar]
 
-    def test_links_when_nothing_to_split(self, tmp_path):
+    def test_nothing_written_when_nothing_to_split(self, tmp_path):
         download_dir = make_study_tar(
             tmp_path,
             {"170001": [(ECHO, 2), (SLICE, 3)]},  # magnitude MEGRE
         )
         out_dir = tmp_path / "clean"
-        run_clean_script(download_dir, out_dir, clean_dicom=True)
-        link = out_dir / "study.tar"
-        assert link.is_symlink()
-        assert link.resolve() == (download_dir / "study.tar").resolve()
-
-    def test_links_when_clean_dicom_false(self, tmp_path):
-        download_dir = make_study_tar(
-            tmp_path,
-            {"210003": [(COMPLEX, 2), (COIL, 2), (DOUBLE, 2), (SLICE, 3)]},
-        )
-        out_dir = tmp_path / "clean"
-        run_clean_script(download_dir, out_dir, clean_dicom=False)
-        assert (out_dir / "study.tar").is_symlink()
+        run_clean_script(download_dir, out_dir)
+        assert out_dir.is_dir() and not any(out_dir.iterdir())
+        # Later stages use the downloaded tar
+        assert find_tar_files(download_dir, out_dir) == [download_dir / "study.tar"]

@@ -53,6 +53,14 @@ EXTRA_SPLIT_ROLE = "CYCLE"
 # Dimensions that order the frames within a volume (inner-most loops)
 SLICE_ROLES = ("SLICE_PACKAGE", "SLICE")
 
+# Private block where each split file records where it came from, for the
+# metadata stage: the original series number and the split indices
+SPLIT_PRIVATE_GROUP = 0x0011
+SPLIT_PRIVATE_CREATOR = "cfmm2bids split_dicom"
+SPLIT_SOURCE_SERIES_ELEM = 0x01  # IS: SeriesNumber of the original series
+SPLIT_DOUBLE_SAMPLE_ELEM = 0x02  # IS: double sample index (1-based)
+SPLIT_CYCLE_ELEM = 0x03  # IS: cycle index (1-based), only when split by cycle
+
 PER_FRAME_TAG = Tag(0x5200, 0x9230)  # PerFrameFunctionalGroupsSequence
 PIXEL_DATA_TAG = Tag(0x7FE0, 0x0010)
 
@@ -509,6 +517,15 @@ def split_bruker_dicoms(sources, out_dir, logger=None) -> list[Path]:
         hdr_copy = copy.deepcopy(base_header)
         hdr_copy.SeriesDescription = "_".join(desc_parts)
         hdr_copy.SeriesNumber = orig_num * 100 + idx + 1
+
+        block = hdr_copy.private_block(
+            SPLIT_PRIVATE_GROUP, SPLIT_PRIVATE_CREATOR, create=True
+        )
+        block.add_new(SPLIT_SOURCE_SERIES_ELEM, "IS", orig_num)
+        if has_ds and ds_idx is not None:
+            block.add_new(SPLIT_DOUBLE_SAMPLE_ELEM, "IS", int(ds_idx))
+        if cycle_idx is not None:
+            block.add_new(SPLIT_CYCLE_ELEM, "IS", int(cycle_idx))
 
         if has_complex and comp_str and len(orig_imgtypelist) >= 4:
             img_type = list(orig_imgtypelist)

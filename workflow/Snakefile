@@ -5,6 +5,7 @@ import pandas as pd
 import yaml
 
 from lib.bids_fixes import get_fix_input_status, get_fix_inputs
+from lib.dicom_metadata import BIDSIGNORE as METADATA_BIDSIGNORE
 from lib.query_filter import (
     compute_query_hash,
     post_filter,
@@ -25,12 +26,19 @@ stage_filter = Path(stages.get("filter", "results/1_filter"))
 stage_download = Path(stages.get("download", "results/2_download"))
 stage_clean = Path(stages.get("clean", "results/2b_clean"))
 stage_convert = Path(stages.get("convert", "results/3_convert"))
+stage_metadata = Path(stages.get("metadata", "results/3b_metadata"))
 stage_fix = Path(stages.get("fix", "results/4_fix"))
 stage_recon = Path(stages.get("recon", "results/4b_recon"))
 stage_gradcorr = Path(stages.get("gradcorr", "results/5_gradcorr"))
 
 # Optional DICOM cleaning stage (between download and convert)
 clean_dicom = config.get("clean_dicom", False)
+
+# Optional metadata stage (between convert and fix): DICOM header information
+# that dcm2niix does not write (e.g. Bruker bval/bvec, coils, echo times).
+# The fix stage reads its output when enabled, otherwise the convert output.
+extract_metadata = config.get("extract_metadata", False)
+stage_before_fix = stage_metadata if extract_metadata else stage_convert
 
 # Centralized download cache
 download_cache = Path(config.get("download_cache", "results/download_cache"))
@@ -57,6 +65,11 @@ if use_recon and not clean_dicom:
     # complex series has coils as the outer volume loop
     raise ValueError(
         "recon (coil_combine / dsamp_combine) requires clean_dicom: true"
+    )
+if use_recon and not extract_metadata:
+    # recon relies on the coil / volume loop fields of the metadata stage
+    raise ValueError(
+        "recon (coil_combine / dsamp_combine) requires extract_metadata: true"
     )
 recon_bids_dir = final_bids_dir / "derivatives" / f"recon_combine_v{RECON_VERSION}"
 
@@ -180,6 +193,10 @@ _recon_targets = (
     else []
 )
 
+_metadata_targets = (
+    [stage_metadata / "qc/aggregate_report.html"] if extract_metadata else []
+)
+
 # Collect uncorrected BIDS targets when gradcorrect + create_bids_uncorr are both enabled
 _bids_uncorr_targets = (
     [
@@ -210,6 +227,7 @@ rule all:
         stage_convert / "qc/aggregate_report.html",
         stage_fix / "qc/aggregate_report.html",
         stage_fix / "qc/fix_external_inputs.tsv",
+        _metadata_targets,
         _recon_targets,
         _bids_uncorr_targets,
 
@@ -227,6 +245,11 @@ rule download:
 rule convert:
     input:
         validator_json=stage_convert / "qc/bids_validator.json",
+
+
+rule metadata:
+    input:
+        _metadata_targets,
 
 
 rule fix:
@@ -325,24 +348,39 @@ rule link_to_tar:
         "scripts/link_to_tar.py"
 
 
+def get_dicom_dirs(wildcards):
+    """
+    DICOM inputs of the stages that read the downloaded tar files (heudiconv,
+    metadata). With clean_dicom: true, the clean-stage folder is added: its tar
+    files replace the downloaded ones of the same name (lib.utils.find_tar_files).
+    With clean_dicom: false the clean stage is not part of the workflow.
+    """
+    dirs = {
+        "dicoms_dir": str(stage_download / "dicoms/sub-{subject}/ses-{session}").format(
+            **wildcards
+        )
+    }
+    if clean_dicom:
+        dirs["clean_dir"] = str(
+            stage_clean / "dicoms/sub-{subject}/ses-{session}"
+        ).format(**wildcards)
+    return dirs
+
+
 rule clean_dicoms:
     """
-    Prepare the DICOM tar files that are passed to heudiconv.
+    Split complex series in the DICOM tar files (only when clean_dicom: true).
 
-    - clean_dicom: true  -> complex series are split by complex component and
-      double sample (and cycle, if still > 65535 frames), with coil as the outer
-      volume loop, and a new tar is written with the split files in place of
-      the originals. Tar files with nothing to split are symlinked instead.
-    - clean_dicom: false -> symlink the download-stage tar file(s)
-
-    Output is temp(), so it is removed once heudiconv no longer needs it.
+    Complex series are split by complex component and double sample (and cycle,
+    if still > 65535 frames), with coil as the outer volume loop, and a new tar
+    of the same name is written with the split files in place of the originals.
+    Tar files with nothing to split are not written; the downloaded ones are
+    used instead (see get_dicom_dirs).
     """
     input:
         dicoms_dir=rules.link_to_tar.output.dicoms_dir,
-    params:
-        clean_dicom=clean_dicom,
     output:
-        dicoms_dir=temp(directory(stage_clean / "dicoms/sub-{subject}/ses-{session}")),
+        dicoms_dir=directory(stage_clean / "dicoms/sub-{subject}/ses-{session}"),
     log:
         "logs/clean/sub-{subject}_ses-{session}.log",
     threads: 1
@@ -356,14 +394,14 @@ rule clean_dicoms:
 rule heudiconv:
     """
     Run heudiconv to convert DICOMs to BIDS format.
-    
+
     Automatically handles both single-study and multi-study cases:
     - Single study: runs heudiconv directly on the DICOM directory
     - Multiple studies (when merge_duplicate_studies=true): processes each tar file
       separately with heudiconv, then merges outputs with series ID offsetting
     """
     input:
-        dicoms_dir=rules.clean_dicoms.output.dicoms_dir,
+        unpack(get_dicom_dirs),
         heuristic=config["heuristic"],
         base_heuristics=config.get("base_heuristics", []),
         dcmconfig_json=config["dcmconfig_json"],
@@ -393,7 +431,13 @@ rule heudiconv:
 
 rule bidsignore:
     params:
-        lines=config.get("bidsignore", []),
+        # Side files of the metadata stage are added when it is enabled
+        lines=list(
+            dict.fromkeys(
+                config.get("bidsignore", [])
+                + (METADATA_BIDSIGNORE if extract_metadata else [])
+            )
+        ),
     output:
         ignore="{prefix}/bids-staging/.bidsignore",
     resources:
@@ -543,6 +587,56 @@ def get_all_fix_input_status(wildcards):
     return rows
 
 
+rule extract_metadata:
+    """
+    Add DICOM header information that dcm2niix does not write to the sidecars,
+    plus side files (e.g. .bval/.bvec/.bmat), see lib/dicom_metadata.py.
+    Sidecars are matched to their DICOM series by SeriesNumber, so this does not
+    depend on the heuristic's file names. The DICOMs are those heudiconv
+    converted (clean-stage tar files when there are any).
+    Only used when extract_metadata is true.
+    """
+    input:
+        unpack(get_dicom_dirs),
+        bids_subj_dir=stage_convert / "bids-staging/sub-{subject}/ses-{session}",
+    output:
+        bids_subj_dir=directory(
+            stage_metadata / "bids-staging/sub-{subject}/ses-{session}"
+        ),
+        summary=stage_metadata
+        / "qc/sub-{subject}/ses-{session}/sub-{subject}_ses-{session}_metadata.json",
+    log:
+        "logs/metadata/sub-{subject}_ses-{session}.log",
+    threads: 1
+    resources:
+        mem_mb=16000,
+        runtime=120,
+    script:
+        "scripts/extract_metadata.py"
+
+
+rule aggregate_report_metadata:
+    """QC report of the metadata stage: what was added to each sidecar."""
+    input:
+        summaries=expand(
+            stage_metadata
+            / "qc/sub-{subject}/ses-{session}/sub-{subject}_ses-{session}_metadata.json",
+            zip,
+            subject=subjects,
+            session=sessions,
+        ),
+    output:
+        html_report=stage_metadata / "qc/aggregate_report.html",
+    log:
+        "logs/aggregate_report/aggregate_report_metadata.log",
+    threads: 1
+    resources:
+        mem_mb=4000,
+        runtime=10,
+    script:
+        "scripts/generate_metadata_report.py"
+
+
 rule check_fix_inputs:
     """
     QC table of external files read by post_convert_fixes (e.g. copy_from_path
@@ -585,7 +679,7 @@ rule post_convert_fix:
     (defined in config['post_convert_fixes']) sequentially.
     """
     input:
-        bids_subj_dir=stage_convert / "bids-staging/sub-{subject}/ses-{session}",
+        bids_subj_dir=stage_before_fix / "bids-staging/sub-{subject}/ses-{session}",
         external=get_post_convert_fix_external_inputs,
     output:
         bids_subj_dir=directory(stage_fix / "bids-staging/sub-{subject}/ses-{session}"),

@@ -58,3 +58,19 @@ def setup_logger(log_file=None):
         sys.stderr = open(log_file, "a")
 
     return logger
+
+
+def find_tar_files(dicoms_dir, clean_dir=None) -> list[Path]:
+    """
+    The DICOM tar files of a session: those in dicoms_dir (download stage),
+    each replaced by the tar of the same name in clean_dir when the clean stage
+    wrote one (it only writes tar files it changed).
+    """
+    dicoms_dir = Path(dicoms_dir)
+    tar_files = sorted(dicoms_dir.glob("*.tar")) or sorted(dicoms_dir.glob("*.tar.gz"))
+    if clean_dir is None:
+        return tar_files
+    return [
+        Path(clean_dir) / t.name if (Path(clean_dir) / t.name).exists() else t
+        for t in tar_files
+    ]

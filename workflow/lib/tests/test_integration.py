@@ -395,15 +395,31 @@ class TestSnakemakeDryRunGradcorrect:
         )
 
 
-def _set_recon(workdir, recon, config_name="test_config.yml", clean_dicom=True):
-    """Add a recon section (and clean_dicom) to the test config in workdir."""
+def _set_config(workdir, config_name="test_config.yml", **options):
+    """Set top-level options in the test config in workdir."""
     config_path = workdir / "config" / config_name
     with open(config_path) as f:
         test_config = yaml.safe_load(f)
-    test_config["recon"] = recon
-    test_config["clean_dicom"] = clean_dicom
+    test_config.update(options)
     with open(config_path, "w") as f:
         yaml.dump(test_config, f)
+
+
+def _set_recon(
+    workdir,
+    recon,
+    config_name="test_config.yml",
+    clean_dicom=True,
+    extract_metadata=True,
+):
+    """Add a recon section (and the stages it needs) to the test config."""
+    _set_config(
+        workdir,
+        config_name,
+        recon=recon,
+        clean_dicom=clean_dicom,
+        extract_metadata=extract_metadata,
+    )
 
 
 def _dry_run_all(workdir, config_name="test_config.yml"):
@@ -457,6 +473,12 @@ class TestReconDryRun:
         assert result.returncode != 0
         assert "requires clean_dicom: true" in result.stderr + result.stdout
 
+    def test_recon_requires_extract_metadata(self, test_workdir):
+        _set_recon(test_workdir, {"coil_combine": True}, extract_metadata=False)
+        result = _dry_run_all(test_workdir)
+        assert result.returncode != 0
+        assert "requires extract_metadata: true" in result.stderr + result.stdout
+
     def test_recon_before_gradcorrect(self, test_workdir_gradcorrect):
         """Recon reads the fix stage; gradcorrect is then applied to its results."""
         config_name = "test_config_gradcorrect.yml"
@@ -473,3 +495,48 @@ class TestReconDryRun:
         assert "4b_recon/bids-staging/sub-" in gradcorr_job
         assemble_job = next(j for j in jobs if "rule assemble_recon_bids:" in j)
         assert "5_gradcorr/recon/bids-staging/sub-" in assemble_job
+
+
+def _job(stdout, rule):
+    return next(j for j in stdout.split("\n\n") if f"rule {rule}:" in j)
+
+
+@pytest.mark.skipif(not SNAKEMAKE_AVAILABLE, reason="Snakemake not available")
+class TestCleanAndMetadataDryRun:
+    """Dry-runs with the optional clean and metadata stages on or off."""
+
+    def test_both_off_by_default(self, test_workdir):
+        """Same inputs as before these stages existed, so nothing re-runs."""
+        result = _dry_run_all(test_workdir)
+        assert result.returncode == 0, result.stderr
+        assert "rule clean_dicoms:" not in result.stdout
+        assert "rule extract_metadata:" not in result.stdout
+        assert "2b_clean" not in _job(result.stdout, "heudiconv")
+        assert "3_convert/bids-staging/sub-" in _job(result.stdout, "post_convert_fix")
+
+    def test_clean_dicom(self, test_workdir):
+        _set_config(test_workdir, clean_dicom=True)
+        result = _dry_run_all(test_workdir)
+        assert result.returncode == 0, result.stderr
+        heudiconv = _job(result.stdout, "heudiconv")
+        assert "2b_clean/dicoms/sub-" in heudiconv
+        assert "2_download/dicoms/sub-" in heudiconv
+
+    def test_extract_metadata(self, test_workdir):
+        _set_config(test_workdir, extract_metadata=True)
+        result = _dry_run_all(test_workdir)
+        assert result.returncode == 0, result.stderr
+        metadata = _job(result.stdout, "extract_metadata")
+        assert "3_convert/bids-staging/sub-" in metadata
+        assert "2_download/dicoms/sub-" in metadata
+        assert "2b_clean" not in metadata
+        assert "3b_metadata/bids-staging/sub-" in _job(
+            result.stdout, "post_convert_fix"
+        )
+        assert "rule aggregate_report_metadata:" in result.stdout
+
+    def test_extract_metadata_with_clean_dicom(self, test_workdir):
+        _set_config(test_workdir, clean_dicom=True, extract_metadata=True)
+        result = _dry_run_all(test_workdir)
+        assert result.returncode == 0, result.stderr
+        assert "2b_clean/dicoms/sub-" in _job(result.stdout, "extract_metadata")

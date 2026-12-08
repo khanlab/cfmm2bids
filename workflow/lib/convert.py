@@ -11,6 +11,8 @@ from pprint import pprint
 
 import pandas as pd
 
+from lib.utils import find_tar_files
+
 logger = logging.getLogger(__name__)
 
 root = logging.getLogger()
@@ -18,14 +20,6 @@ if not root.handlers:
     raise RuntimeError("No root handlers configured")
 
 log_fh = root.handlers[0].stream
-
-
-def find_tar_files(dicoms_dir: Path) -> list[Path]:
-    """Find all tar files in the dicoms directory."""
-    tar_files = list(dicoms_dir.glob("*.tar"))
-    if not tar_files:
-        tar_files = list(dicoms_dir.glob("*.tar.gz"))
-    return sorted(tar_files)
 
 
 def extract_study_uid_from_tar(tar_path: Path) -> str:
@@ -226,6 +220,7 @@ def process_single_study_heudiconv(
     output_bids_dir: Path,
     output_info_dir: Path,
     temp_dir: Path,
+    clean_dir: Path | None = None,
 ) -> None:
     """
     Process a single tar file with heudiconv.
@@ -240,12 +235,14 @@ def process_single_study_heudiconv(
         output_bids_dir: Output BIDS directory
         output_info_dir: Output directory for info files
         temp_dir: Temporary directory for processing
+        clean_dir: Clean-stage output; its tar files replace those of the
+            same name in dicoms_dir
     """
     logger.info("Single-study processing")
     logger.info("Running heudiconv on single tar file\n")
 
     # Find tar file
-    tar_files = find_tar_files(dicoms_dir)
+    tar_files = find_tar_files(dicoms_dir, clean_dir)
 
     if not tar_files:
         raise FileNotFoundError(f"No tar files found in {dicoms_dir}")
@@ -303,6 +300,7 @@ def process_multi_study_heudiconv(
     output_bids_dir: Path,
     output_info_dir: Path,
     temp_dir: Path,
+    clean_dir: Path | None = None,
 ) -> None:
     """
     Process multiple tar files with heudiconv and merge outputs.
@@ -317,12 +315,14 @@ def process_multi_study_heudiconv(
         output_bids_dir: Output BIDS directory
         output_info_dir: Output directory for info files
         temp_dir: Temporary directory for processing
+        clean_dir: Clean-stage output; its tar files replace those of the
+            same name in dicoms_dir
     """
     logger.info("Multi-study processing detected")
     logger.info("Running multi-study heudiconv processing\n")
 
     # Find tar files
-    tar_files = find_tar_files(dicoms_dir)
+    tar_files = find_tar_files(dicoms_dir, clean_dir)
 
     if not tar_files:
         raise FileNotFoundError(f"No tar files found in {dicoms_dir}")

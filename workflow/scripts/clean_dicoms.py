@@ -1,18 +1,15 @@
 """
 Snakemake script for the clean stage (between download and convert).
 
-For each downloaded tar file:
-
-- clean_dicom: false -> symlink the download-stage tar file
-- clean_dicom: true  -> check every series in the tar (header only). If any
-  series is complex and so is split (see lib.split_dicom.needs_split),
-  write a new tar where those series are replaced by their split files.
-  Otherwise symlink the download-stage tar file, as for clean_dicom: false.
+Only runs when clean_dicom is true. For each downloaded tar file, every series
+is checked (header only). If any series is complex and so is split (see
+lib.split_dicom.needs_split), a new tar of the same name is written where those
+series are replaced by their split files. Tar files with nothing to split are
+not written: later stages use the downloaded tar instead (lib.utils.find_tar_files).
 """
 
 # ruff: noqa: E402
 
-import os
 import shutil
 import tarfile
 from pathlib import Path, PurePosixPath
@@ -28,14 +25,6 @@ from lib.split_dicom import (
     read_shared_header,
     split_bruker_dicoms,
 )
-
-
-def link_tar_file(tar_file: Path, output_dir: Path) -> None:
-    """Create a relative symlink in output_dir to tar_file."""
-    symlink_path = output_dir / tar_file.name
-    relative_target = os.path.relpath(tar_file, output_dir)
-    symlink_path.symlink_to(relative_target)
-    logger.info(f"Linked {symlink_path} -> {relative_target}")
 
 
 def is_uncompressed_tar(tar_file: Path) -> bool:
@@ -135,8 +124,7 @@ def clean_tar_file(tar_file: Path, output_dir: Path) -> None:
     logger.info(f"Checking {tar_file}")
     to_split = find_series_to_split(tar_file)
     if not to_split:
-        logger.info("No series need splitting")
-        link_tar_file(tar_file, output_dir)
+        logger.info("No series need splitting; the downloaded tar file is used")
         return
 
     work_dir = output_dir / f".work_{tar_file.name}"
@@ -156,10 +144,7 @@ def main():
         raise FileNotFoundError(f"No tar files found in {input_dir}")
 
     for tar_file in tar_files:
-        if snakemake.params.clean_dicom:
-            clean_tar_file(tar_file, output_dir)
-        else:
-            link_tar_file(tar_file, output_dir)
+        clean_tar_file(tar_file, output_dir)
 
 
 main()

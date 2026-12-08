@@ -437,7 +437,7 @@ post_convert_fixes:
 #   Coils listed as quad coils are combined with combinetype=1, any other coil
 #   with combinetype=2. The list of quad coils ("quad_coils") and other recon
 #   defaults are in config/recon.yml; any option set here overrides them.
-# Requires clean_dicom: true (see the clean stage section).
+# Requires clean_dicom: true and extract_metadata: true.
 # Default: both false (recon stage not run)
 recon:
   coil_combine: false
@@ -481,15 +481,35 @@ gradcorrect:
 # ordered coil (outer loop), cycle, echo/other, diffusion (inner loop).
 # Required by the recon stage.
 # When true, a tar with the split series replacing the originals is written to
-# stages.clean; tar files with nothing to split are only symlinked. The split
-# dicoms can be handled with an appropriate heudiconv heuristic (see
+# stages.clean (and kept); tar files with nothing to split are not written, and
+# later stages use the download-stage tar files instead. The split dicoms can
+# be handled with an appropriate heudiconv heuristic (see
 # config_aging_exvivo_15T.yml for a working example)
-# When false, stages.clean only holds symlinks to the download-stage tar files.
-# Either way, the files in stages.clean are temporary: Snakemake deletes them
-# once the convert stage no longer needs them. Use --notemp to retain for
-# debugging
+# When false, the clean stage is not run.
 # Default: false
 clean_dicom: false
+
+# ============================================================================
+# METADATA STAGE (OPTIONAL)
+# ============================================================================
+# Add DICOM header information that dcm2niix does not write, between the
+# convert and fix stages (results in stages.metadata). Each sidecar is matched
+# to its DICOM series by SeriesNumber, so this works with any heuristic, with
+# or without the clean stage. Currently for Bruker enhanced DICOMs only
+# (sidecars from other DICOMs are left unchanged):
+#   - all series: NumberOfCoils, VolumeLoopOrder, VolumeLoopSizes (how the 4th
+#     dimension is built), and SourceSeriesNumber / DoubleSampleIndex /
+#     CycleIndex for series split by the clean stage
+#   - *_dwi: .bval/.bvec, plus .bmat and (dtiEpiFreeShapes) .shapeperdir,
+#     .shp*, .freqs, repeated to one entry per volume when needed
+#   - echoes stacked in the volumes (e.g. MEGRE): EchoTimes, NumberOfEchoes
+#   - *_inv-<n>_*_MP2RAGE: MP2RAGE fields of inversion n
+# The non-BIDS side files are added to .bidsignore automatically.
+# A QC report is written to stages.metadata/qc/aggregate_report.html.
+# When false, the fix stage reads the convert output directly.
+# Required by the recon stage.
+# Default: false
+extract_metadata: false
 
 # ============================================================================
 # INTERMEDIATE OUTPUT FOLDERS (OPTIONAL)
@@ -503,8 +523,9 @@ stages:
   query: "results/0_query"        # Query results (studies.tsv)
   filter: "results/1_filter"      # Filtered studies (studies_filtered.tsv)
   download: "results/2_download"  # Downloaded DICOMs
-  clean: "results/2b_clean"       # DICOM tar files passed to convert (temporary)
+  clean: "results/2b_clean"       # Tar files with complex series split (clean_dicom)
   convert: "results/3_convert"    # Initial BIDS conversion + QC reports
+  metadata: "results/3b_metadata" # Sidecars with extra DICOM metadata (extract_metadata)
   fix: "results/4_fix"            # Fixed BIDS dataset
   recon: "results/4b_recon"       # Coil/double-sample combined data (recon stage)
   gradcorr: "results/5_gradcorr"  # Gradient nonlinearity corrected BIDS dataset
