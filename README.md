@@ -14,14 +14,14 @@ A Snakemake workflow for converting CFMM DICOM data to BIDS format using heudico
 
 ## Workflow Stages
 
-The workflow is organized into 5 main processing stages (plus optional gradcorrect) and a final copy stage, each producing intermediate outputs:
+The workflow is organized into 5 main processing stages (query, filter, download, convert, fix), the optional clean, metadata, recon and gradcorrect stages, and a final copy stage. Stages are numbered like their folders in `results/` (e.g. `4b_recon`); a `b` stage is optional and runs after the stage with the same number:
 
 **Note on BIDS staging:** The convert and fix stages use a two-step assembly process:
 1. Individual subject/session data is first written to `bids-staging/sub-*/ses-*/` directories
 2. All requested subjects are then assembled into a single `bids/` directory
 This ensures the BIDS dataset is always clean and matches the requested subjects, making it easier to add/remove subjects without leftover files.
 
-### 1. Query Stage (`results/0_query`)
+### 0. Query Stage (`results/0_query`)
 Queries DICOM studies from CFMM using search specifications defined in `config/config.yaml`. Features include:
 - Multiple search specifications with different query parameters
 - Flexible metadata mapping (e.g., extract subject/session from PatientID, StudyDate)
@@ -33,14 +33,14 @@ Queries DICOM studies from CFMM using search specifications defined in `config/c
 
 Output: `studies.tsv` - Complete list of matched studies
 
-### 2. Filter Stage (`results/1_filter`)
+### 1. Filter Stage (`results/1_filter`)
 Post-filters the queried studies based on include/exclude rules. Features include:
 - Include/exclude filters using pandas query syntax
 - Optional `--config head=N` to process only first N subjects for testing
 
 Output: `studies_filtered.tsv` - Filtered list of studies to process
 
-### 3. Download Stage (`results/2_download`)
+### 2. Download Stage (`results/2_download`)
 Downloads DICOM studies from CFMM using `cfmm2tar`. The workflow uses a centralized download cache to avoid re-downloading the same data:
 
 - **Download Cache** (`results/download_cache` by default): Downloaded tar files are stored here, indexed by `StudyInstanceUID`
@@ -54,7 +54,7 @@ Output:
 - `download_cache/{StudyInstanceUID}/` - Cached tar archives indexed by UID
 - `dicoms/sub-*/ses-*/` - Subject/session directories with symlinks to cached tar files
 
-### 3b. Clean Stage (`results/2b_clean`) (optional)
+### 2b. Clean Stage (`results/2b_clean`) (optional)
 Splits complex series in the DICOM tar files before conversion. This is controlled by `clean_dicom` in the config (default: `false`):
 
 - `clean_dicom: true`: every series in the downloaded tar is checked (header only), and every complex (real/imaginary) Bruker series is split. This gives all complex data (DWI, MEGRE, ...) the same layout, and fixes series that dcm2niix (called by heudiconv) cannot convert:
@@ -67,7 +67,7 @@ Splits complex series in the DICOM tar files before conversion. This is controll
 
 The clean-stage tar files are kept (they are not temporary), so later stages can read them again without re-splitting.
 
-### 4. Convert Stage (`results/3_convert`)
+### 3. Convert Stage (`results/3_convert`)
 Converts DICOMs to BIDS format using heudiconv and generates QC reports. Features include:
 - BIDS conversion with heudiconv and custom heuristic
 - Automatic handling of duplicate studies (when `merge_duplicate_studies: true`):
@@ -85,7 +85,7 @@ Outputs:
 - `qc/bids_validator.json` - BIDS validation results
 - `qc/aggregate_report.html` - Aggregate QC report for all sessions
 
-### 4b. Metadata Stage (`results/3b_metadata`) (optional)
+### 3b. Metadata Stage (`results/3b_metadata`) (optional)
 Adds DICOM header information that dcm2niix does not write. This is controlled by `extract_metadata` in the config (default: `false`; when false, the fix stage reads the convert output directly). Each sidecar is matched to its DICOM series by the `SeriesNumber` dcm2niix writes in it, so this does not depend on the heuristic's file names, and works with or without the clean stage (it reads the same tar files heudiconv converted). Currently only Bruker enhanced DICOMs are handled; sidecars from other DICOMs are left unchanged:
 - all series: `NumberOfCoils`, `VolumeLoopOrder` and `VolumeLoopSizes` (the loops that make up the 4th dimension, outer to inner), plus `SourceSeriesNumber`, and `DoubleSampleIndex` / `CycleIndex` for series split by the clean stage
 - `*_dwi`: `.bval`/`.bvec` (from the b-matrices, with b0 volumes added), `.bmat`, and for dtiEpiFreeShapes `.shapeperdir`, `.shp*` and `.freqs`; repeated to one entry per volume when the volumes hold more than the diffusion directions (e.g. coils)
@@ -99,7 +99,7 @@ Outputs:
 - `qc/sub-*/ses-*/sub-*_ses-*_metadata.json` - What was added to each sidecar, with warnings
 - `qc/aggregate_report.html` - QC report, with a warning box listing every sidecar that needs attention
 
-### 5. Fix Stage (`results/4_fix`)
+### 4. Fix Stage (`results/4_fix`)
 Applies post-conversion fixes to the BIDS dataset. Available fix actions:
 - **remove**: Remove files matching a pattern (e.g., unwanted fieldmaps)
 - **update_json**: Update JSON sidecar metadata (e.g., add PhaseEncodingDirection)
@@ -113,7 +113,7 @@ Outputs:
 - `qc/bids_validator.json` - Post-fix BIDS validation results
 - `qc/aggregate_report.html` - Aggregate QC report including fix provenance
 
-### 5b. Recon Stage (`results/4b_recon`) (optional)
+### 4b. Recon Stage (`results/4b_recon`) (optional)
 Combines coils and/or double samples with custom recon code. Enabled in the config with:
 
 ```yaml
@@ -141,7 +141,7 @@ Outputs:
 The `recon` target rule runs everything up to and including this stage.
 
 
-### 6. Gradcorrect Stage (`results/5_gradcorr`) (optional)
+### 5. Gradcorrect Stage (`results/5_gradcorr`) (optional)
 Applies gradient nonlinearity correction using the [gradcorrect BIDS app](https://github.com/khanlab/gradcorrect).
 Enabled via the `gradcorrect.enable: true` config option. Requires Singularity/Apptainer and a
 gradient coefficient file (`gradcorrect.grad_coeff_file`).
@@ -164,7 +164,7 @@ This is useful because:
 
 The uncorrected dataset is written to `final_bids_uncorr_dir` (default: `bids_uncorr`).
 
-### 8. Final Stage (`bids/`)
+### 6. Final Stage (`bids/`)
 Copies the validated and fixed BIDS dataset to the final output directory.
 When gradcorrect is enabled, gradient-corrected data is used. If `gradcorrect.create_bids_uncorr`
 is also enabled, the uncorrected data is additionally copied to `bids_uncorr/` (or the path set

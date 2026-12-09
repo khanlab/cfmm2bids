@@ -38,7 +38,7 @@ force_requery: false
 
 
 # ============================================================================
-# 1. QUERY STAGE - Search for DICOM studies
+# 0. QUERY STAGE - Search for DICOM studies
 # ============================================================================
 # Define one or more search specifications to query DICOM studies from CFMM.
 # Each specification can have different query parameters and metadata mappings.
@@ -216,7 +216,7 @@ query_kwargs:
 
 
 # ============================================================================
-# 2. FILTER STAGE - Post-filter queried studies
+# 1. FILTER STAGE - Post-filter queried studies
 # ============================================================================
 # Apply include/exclude rules to filter the queried studies before processing.
 # Uses pandas query syntax for flexible filtering.
@@ -305,7 +305,7 @@ study_filter_specs:
 
 
 # ============================================================================
-# 3. DOWNLOAD STAGE - Download DICOM files from CFMM
+# 2. DOWNLOAD STAGE - Download DICOM files from CFMM
 # ============================================================================
 
 # Additional options to pass to cfmm2tar (OPTIONAL)
@@ -326,7 +326,28 @@ merge_duplicate_studies: false
 
 
 # ============================================================================
-# 4. CONVERT STAGE - Convert DICOM to BIDS format
+# 2b. CLEAN STAGE - Split complex Bruker series (OPTIONAL)
+# ============================================================================
+# Clean the downloaded DICOMs before conversion. Every complex (real/imaginary)
+# Bruker series is split into one series per complex component and double
+# sample (and also per cycle if needed to stay under dcm2niix's limit of 65535
+# frames). This fixes series dcm2niix (called by heudiconv) fails on (double
+# samples, a CYCLE dimension, or > 65535 frames), and gives all complex data
+# (DWI, MEGRE, ...) the same layout: coils are kept together, and volumes are
+# ordered coil (outer loop), cycle, echo/other, diffusion (inner loop).
+# Required by the recon stage.
+# When true, a tar with the split series replacing the originals is written to
+# stages.clean (and kept); tar files with nothing to split are not written, and
+# later stages use the download-stage tar files instead. The split dicoms can
+# be handled with an appropriate heudiconv heuristic (see
+# config_aging_exvivo_15T.yml for a working example)
+# When false, the clean stage is not run.
+# Default: false
+clean_dicom: false
+
+
+# ============================================================================
+# 3. CONVERT STAGE - Convert DICOM to BIDS format
 # ============================================================================
 
 # Path to heudiconv heuristic file (REQUIRED)
@@ -352,7 +373,30 @@ heudiconv_options: '--minmeta --use-enhanced-dicom --no-sanitize-jsons'
 
 
 # ============================================================================
-# 5. FIX STAGE - Post-conversion fixes
+# 3b. METADATA STAGE - Add DICOM metadata to the sidecars (OPTIONAL)
+# ============================================================================
+# Add DICOM header information that dcm2niix does not write, between the
+# convert and fix stages (results in stages.metadata). Each sidecar is matched
+# to its DICOM series by SeriesNumber, so this works with any heuristic, with
+# or without the clean stage. Currently for Bruker enhanced DICOMs only
+# (sidecars from other DICOMs are left unchanged):
+#   - all series: NumberOfCoils, VolumeLoopOrder, VolumeLoopSizes (how the 4th
+#     dimension is built), and SourceSeriesNumber / DoubleSampleIndex /
+#     CycleIndex for series split by the clean stage
+#   - *_dwi: .bval/.bvec, plus .bmat and (dtiEpiFreeShapes) .shapeperdir,
+#     .shp*, .freqs, repeated to one entry per volume when needed
+#   - echoes stacked in the volumes (e.g. MEGRE): EchoTimes, NumberOfEchoes
+#   - *_inv-<n>_*_MP2RAGE: MP2RAGE fields of inversion n
+# The non-BIDS side files are added to .bidsignore automatically.
+# A QC report is written to stages.metadata/qc/aggregate_report.html.
+# When false, the fix stage reads the convert output directly.
+# Required by the recon stage.
+# Default: false
+extract_metadata: false
+
+
+# ============================================================================
+# 4. FIX STAGE - Post-conversion fixes
 # ============================================================================
 # Apply fixes to the BIDS dataset after conversion, and are meant to
 # capture any changes you would need to make for bids-compliance, e.g.
@@ -423,7 +467,7 @@ post_convert_fixes:
 #  -
 
 # ============================================================================
-# 5b. RECON STAGE - Combine coils and/or double samples (OPTIONAL)
+# 4b. RECON STAGE - Combine coils and/or double samples (OPTIONAL)
 # ============================================================================
 # Combine coils and/or double samples with custom recon code. Runs on the
 # uncorrected fix-stage data; if gradcorrect is enabled, it is applied to the
@@ -450,7 +494,7 @@ recon:
   dsamp_combine: false
 
 # ============================================================================
-# 6. GRADCORRECT STAGE - Gradient nonlinearity correction (OPTIONAL)
+# 5. GRADCORRECT STAGE - Gradient nonlinearity correction (OPTIONAL)
 # ============================================================================
 # Apply gradient nonlinearity correction using the gradcorrect BIDS app.
 # When enabled, this is the last stage: it runs after the fix stage (and is
@@ -474,48 +518,6 @@ gradcorrect:
   # (e.g. series with online distortion correction applied by the scanner).
   # The uncorrected dataset is written to final_bids_uncorr_dir (default: "bids_uncorr").
   # create_bids_uncorr: false
-
-# ============================================================================
-# CLEAN STAGE (OPTIONAL)
-# ============================================================================
-# Clean the downloaded DICOMs before conversion. Every complex (real/imaginary)
-# Bruker series is split into one series per complex component and double
-# sample (and also per cycle if needed to stay under dcm2niix's limit of 65535
-# frames). This fixes series dcm2niix (called by heudiconv) fails on (double
-# samples, a CYCLE dimension, or > 65535 frames), and gives all complex data
-# (DWI, MEGRE, ...) the same layout: coils are kept together, and volumes are
-# ordered coil (outer loop), cycle, echo/other, diffusion (inner loop).
-# Required by the recon stage.
-# When true, a tar with the split series replacing the originals is written to
-# stages.clean (and kept); tar files with nothing to split are not written, and
-# later stages use the download-stage tar files instead. The split dicoms can
-# be handled with an appropriate heudiconv heuristic (see
-# config_aging_exvivo_15T.yml for a working example)
-# When false, the clean stage is not run.
-# Default: false
-clean_dicom: false
-
-# ============================================================================
-# METADATA STAGE (OPTIONAL)
-# ============================================================================
-# Add DICOM header information that dcm2niix does not write, between the
-# convert and fix stages (results in stages.metadata). Each sidecar is matched
-# to its DICOM series by SeriesNumber, so this works with any heuristic, with
-# or without the clean stage. Currently for Bruker enhanced DICOMs only
-# (sidecars from other DICOMs are left unchanged):
-#   - all series: NumberOfCoils, VolumeLoopOrder, VolumeLoopSizes (how the 4th
-#     dimension is built), and SourceSeriesNumber / DoubleSampleIndex /
-#     CycleIndex for series split by the clean stage
-#   - *_dwi: .bval/.bvec, plus .bmat and (dtiEpiFreeShapes) .shapeperdir,
-#     .shp*, .freqs, repeated to one entry per volume when needed
-#   - echoes stacked in the volumes (e.g. MEGRE): EchoTimes, NumberOfEchoes
-#   - *_inv-<n>_*_MP2RAGE: MP2RAGE fields of inversion n
-# The non-BIDS side files are added to .bidsignore automatically.
-# A QC report is written to stages.metadata/qc/aggregate_report.html.
-# When false, the fix stage reads the convert output directly.
-# Required by the recon stage.
-# Default: false
-extract_metadata: false
 
 # ============================================================================
 # INTERMEDIATE OUTPUT FOLDERS (OPTIONAL)
