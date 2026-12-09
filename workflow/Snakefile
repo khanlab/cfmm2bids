@@ -400,7 +400,10 @@ rule prep_dicoms:
     input:
         dicoms_dir=rules.link_to_tar.output.dicoms_dir,
     output:
-        dicoms_dir=directory(stage_prepdicom / "dicoms/sub-{subject}/ses-{session}"),
+        # temp: deleted once heudiconv and the metadata stage have read it
+        dicoms_dir=temp(
+            directory(stage_prepdicom / "dicoms/sub-{subject}/ses-{session}")
+        ),
     log:
         "logs/prepdicom/sub-{subject}_ses-{session}.log",
     threads: 1
@@ -1085,8 +1088,9 @@ rule recon_combine:
     input:
         bids_subj_dir=stage_fix / "bids-staging/sub-{subject}/ses-{session}",
     output:
-        bids_subj_dir=directory(
-            stage_recon / "bids-staging/sub-{subject}/ses-{session}"
+        # temp: deleted once copied to the derivatives folder (or gradcorrected)
+        bids_subj_dir=temp(
+            directory(stage_recon / "bids-staging/sub-{subject}/ses-{session}")
         ),
         qc_figs=directory(stage_recon / "qc/sub-{subject}/ses-{session}/figs"),
         qc_summary=stage_recon

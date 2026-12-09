@@ -337,8 +337,10 @@ merge_duplicate_studies: false
 # together, and volumes are ordered coil (outer loop), cycle, echo/other,
 # diffusion (inner loop). Required by the recon stage.
 # When true, a tar with the split series replacing the originals is written to
-# stages.prepdicom (and kept); tar files with nothing to split are not written,
-# and later stages use the download-stage tar files instead. The split DICOMs
+# stages.prepdicom; tar files with nothing to split are not written, and later
+# stages use the download-stage tar files instead. The tar files are temporary:
+# they are deleted once the convert and metadata stages have read them (use
+# --notemp to keep them). The split DICOMs
 # can be handled with an appropriate heudiconv heuristic (see
 # config_aging_exvivo_15T.yml for a working example).
 # When false, the prepdicom stage is not run.
@@ -499,7 +501,9 @@ post_convert_fixes:
 # Results are written to <final_bids_dir>/derivatives/recon_combine_v<version>,
 # where the version is RECON_VERSION in workflow/Snakefile. Only reconned
 # series are written there; for anything else, use the main BIDS dataset.
-# QC reports (with the QA figures) are written to stages.recon/qc.
+# QC reports (with the QA figures) are written to stages.recon/qc. The
+# per-session results in stages.recon/bids-staging are temporary (deleted once
+# copied to the derivatives folder; use --notemp to keep them).
 # coil_combine: combines the coils of complex series with separate coils.
 #   Coils listed as quad coils are combined with combinetype=1, any other coil
 #   with combinetype=2. The list of quad coils ("quad_coils") and other recon

@@ -66,7 +66,7 @@ Splits complex series in the DICOM tar files before conversion. This is controll
 - `prep_dicom: false`: the prepdicom stage is not run, and later stages read the download-stage tar files directly
 
 Outputs:
-- `dicoms/sub-*/ses-*/` - Tar files with complex series split, with the same names as the downloaded ones. Only tar files that had something to split are written; for the others, the later stages read the downloaded tar file.
+- `dicoms/sub-*/ses-*/` - Tar files with complex series split, with the same names as the downloaded ones. Only tar files that had something to split are written; for the others, the later stages read the downloaded tar file. This is a temporary output: it is deleted once the convert and metadata stages have read it, and made again only when one of them has to rerun. Rerunning the metadata stage alone therefore also reruns this stage and the convert stage. To keep the files, run with `--notemp`.
 
 ### 3. Convert Stage (`results/3_convert`)
 Converts DICOMs to BIDS format using heudiconv and generates QC reports. Features include:
@@ -135,7 +135,7 @@ Defaults for the recon options are in `config/recon.yml`; any option under `reco
 **Double-sample combination** (`dsamp_combine`) combines the double samples of a series, using `combine_coils` in `workflow/lib/rcvr_coil_combine.py` with combinetype 3 (the double samples are treated like coils: their sensitivities are estimated from the data, without prewhitening). The double samples of a series are the `part-real`/`part-imag` files in the same folder with the same `SourceSeriesNumber`, ordered by `DoubleSampleIndex`; both fields are written by the metadata stage from the prepdicom stage's private DICOM block, so file names do not matter. The coils must already be combined (no `NumberOfCoils` above 1 in the sidecar), so a series with separate coils needs `coil_combine: true` as well. The result keeps the first double sample's sidecar and per-volume DWI files, and its name, without what tells the double samples apart: the `run` entity (`dir-PA_run-1` / `dir-PA_run-2` become `dir-PA`) and/or a trailing `DS<n>` in the `acq` label (`acq-dtiDS1` becomes `acq-dti`; `acq-DS1` is dropped entirely). True runs (separate DICOM series, told apart by `SourceSeriesNumber`) that would then get the same name are numbered `run-1`, `run-2`, ... in order of `AcquisitionTime`, in their BIDS position. So with `run-{item:01d}` in the heuristic, two true runs of two double samples (`run-1` to `run-4`) give `run-1` and `run-2`. If the names differ in any other way, the first double sample's name is kept, with a warning in the QC report; a warning is also given when the double samples of a series have different `AcquisitionTime`. The sidecar loses `DoubleSampleIndex` and records the combination in `DoubleSampleCombination` (`CombineType`, `NumberOfSamplesCombined`, and the `SeriesNumbers` of the double samples). Series with separate coils, or double samples with different volume loops, are skipped and reported in the QC; when coil combination also ran, those series are kept coil-combined only. A series with only one double sample makes the job fail (see the metadata stage).
 
 Outputs:
-- `bids-staging/sub-*/ses-*/` - Recon results per subject/session (intermediate)
+- `bids-staging/sub-*/ses-*/` - Recon results per subject/session (intermediate). This is a temporary output: it is deleted once copied to the derivatives folder (or gradient corrected). To keep it for debugging, run with `--notemp`.
 - `qc/sub-*/ses-*/sub-*_ses-*_report.html` - Recon QC report per session, with a table per step (coils, double samples) and the QA figure of each combined series
 - `qc/aggregate_report.html` - Links to all session reports, with a warning box listing series that were skipped, and coils not in the quad coil list. A series that should combine (e.g. separate coils, coil as the outer loop, both parts present) but then fails makes the job fail. Only add a coil to `quad_coils` in `config/recon.yml` if it really is a quad coil.
 - `<final_bids_dir>/derivatives/recon_combine_v<version>/` - Final recon derivatives dataset (gradient corrected if gradcorrect is enabled), with its own `dataset_description.json`. The version is set by `RECON_VERSION` in `workflow/Snakefile`, and is increased when the recon algorithms change so that results from different versions are kept apart.
@@ -542,7 +542,7 @@ results/
 ├── 2_download/
 │   └── dicoms/
 │       └── sub-*/ses-*/                         # Downloaded DICOM tar files
-├── 2b_prepdicom/                                # Only with prep_dicom: true
+├── 2b_prepdicom/                                # Only with prep_dicom: true (temporary)
 │   └── dicoms/
 │       └── sub-*/ses-*/                         # Tar files with complex series split
 ├── 3_convert/
@@ -623,7 +623,7 @@ The workflow provides several target rules for running specific stages:
 - `all` (default): Run all stages from query to final BIDS output
 - `head`: Process only the first subject (useful for testing)
 - `download`: Run only query, filter, and download stages
-- `prepdicom`: Run through the prepdicom stage (query, filter, download, and the DICOM splitting when `prep_dicom` is enabled; otherwise the same as `download`)
+- `prepdicom`: Run through the prepdicom stage (query, filter, download, and the DICOM splitting when `prep_dicom` is enabled; otherwise the same as `download`). Its output is temporary and deleted at the end of the run; add `--notemp` to keep it
 - `convert`: Run through convert stage (includes download, conversion, and QC)
 - `metadata`: Run through the metadata stage (when `extract_metadata` is enabled)
 - `fix`: Run through fix stage (includes all above plus post-conversion fixes)
