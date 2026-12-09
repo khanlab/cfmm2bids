@@ -1,7 +1,5 @@
 import fnmatch
 
-from custom.exvivo_extras import custom_callable  # noqa
-
 
 def create_key(template, outtype=("nii.gz",), annotation_classes=None):
     if template is None or not template:
@@ -23,7 +21,7 @@ def infotodict(seqinfo):
         dim3=2880 → real + imag concatenated (720 × 4), used for MCPC-3D-S
     - MP2RAGE (MP2RAGE_2Echo_100iso):
         dim3=100, VOLUME       → Bruker UNI reconstruction (single, no denoised copy)
-        dim3=200, NON_PARALLEL → INV1 + INV2 concatenated → split with bruker_mp2rage_to_bids.py
+        dim3=200, NON_PARALLEL → INV1 + INV2 concatenated → split by the split_volumes fix
     - DWI: single series per acquisition; bval/bvec extracted from tag (0177,1100).
     """
 
@@ -42,8 +40,11 @@ def infotodict(seqinfo):
     megre_qsm_mag_denoised = create_key(
         "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-qsm_rec-denoised_part-mag_MEGRE"
     )
-    megre_qsm_complex = create_key(
-        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-qsm_run-{item:02d}_MEGRE"
+    megre_qsm_real = create_key(
+        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-qsm_run-{item:02d}_part-real_MEGRE"
+    )
+    megre_qsm_imag = create_key(
+        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-qsm_run-{item:02d}_part-imag_MEGRE"
     )
 
     # ── MP2RAGE ──────────────────────────────────────────────────────────────
@@ -83,7 +84,8 @@ def infotodict(seqinfo):
         dwi_multidwienc: [],
         megre_qsm_mag: [],
         megre_qsm_mag_denoised: [],
-        megre_qsm_complex: [],
+        megre_qsm_real: [],
+        megre_qsm_imag: [],
         mp2rage_uni: [],
         mp2rage_4d: [],
         mtw: [],
@@ -113,17 +115,20 @@ def infotodict(seqinfo):
 
         # ── MEGRE QSM 9-Echo ─────────────────────────────────────────────────
         elif fnmatch.fnmatch(desc, "Gre3D_QSM_9Echo_ISO100_1A*"):
-            if s.dim3 == 720:
+            # complex data is split into real and imaginary series by the
+            # clean stage (clean_dicom: true); if two complex series are
+            # available, they are two reconstructions, not a second run
+            if "REAL" in str(s.image_type):
+                info[megre_qsm_real].append(s.series_id)
+            elif "IMAGINARY" in str(s.image_type):
+                info[megre_qsm_imag].append(s.series_id)
+            elif s.dim3 == 720:
                 if ("megre_mag",) not in seen:
                     info[megre_qsm_mag].append(s.series_id)
                     seen.add(("megre_mag",))
                 elif ("megre_mag_denoised",) not in seen:
                     info[megre_qsm_mag_denoised].append(s.series_id)
                     seen.add(("megre_mag_denoised",))
-            elif s.dim3 == 2880:
-                info[megre_qsm_complex].append(
-                    s.series_id
-                )  # if two complex files are available so it's two reconstruction not a second run
 
         # ── MP2RAGE ──────────────────────────────────────────────────────────────
         # series_description = "MP2RAGE_2Echo_100iso" (protocol_name = "cfmmMPRAGE").

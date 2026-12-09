@@ -25,6 +25,7 @@ from workflow.lib.bids_fixes import (
     remove_file,
     resolve_copy_pairs,
     split_multiecho_nifti,
+    split_volumes,
     update_json,
 )
 
@@ -1355,3 +1356,106 @@ class TestGenMp2rageUniDen:
         assert out.exists()
         img = nib.load(out)
         assert img.shape == (10, 10, 10)
+
+
+class TestSplitVolumes:
+    """Tests for the split_volumes fix function."""
+
+    MT_SPEC = {
+        "volumes": [
+            {"suffix": "mt-off_MTS", "json": {"MagnetizationTransfer": False}},
+            {"suffix": "mt-on_MTS", "json": {"MagnetizationTransfer": True}},
+        ]
+    }
+
+    def _make(self, tmp_path, stem, n_vols=2, sidecar=None):
+        data = np.stack(
+            [np.full((4, 4, 3), i, np.int16) for i in range(n_vols)], axis=-1
+        )
+        img = nib.Nifti1Image(data, np.diag([0.1, 0.1, 0.1, 1]))
+        nii = tmp_path / f"{stem}.nii.gz"
+        nib.save(img, nii)
+        if sidecar is not None:
+            (tmp_path / f"{stem}.json").write_text(json.dumps(sidecar))
+        return nii
+
+    def test_mt_split(self, tmp_path):
+        nii = self._make(
+            tmp_path,
+            "sub-1_ses-a_flip-1_MTw",
+            sidecar={
+                "RepetitionTime": 0.03,
+                "VolumeLoopOrder": ["SATTRANS"],
+                "VolumeLoopSizes": [2],
+            },
+        )
+        assert split_volumes(nii, self.MT_SPEC)
+        assert sorted(p.name for p in tmp_path.iterdir()) == [
+            "sub-1_ses-a_flip-1_mt-off_MTS.json",
+            "sub-1_ses-a_flip-1_mt-off_MTS.nii.gz",
+            "sub-1_ses-a_flip-1_mt-on_MTS.json",
+            "sub-1_ses-a_flip-1_mt-on_MTS.nii.gz",
+        ]
+        on = tmp_path / "sub-1_ses-a_flip-1_mt-on_MTS"
+        img = nib.load(f"{on}.nii.gz")
+        assert img.shape == (4, 4, 3)
+        assert img.get_data_dtype() == np.int16
+        assert np.all(np.asanyarray(img.dataobj) == 1)
+        np.testing.assert_allclose(img.affine, np.diag([0.1, 0.1, 0.1, 1]))
+        assert json.loads(Path(f"{on}.json").read_text()) == {
+            "RepetitionTime": 0.03,
+            "MagnetizationTransfer": True,
+        }
+
+    def test_entities_in_bids_order(self, tmp_path):
+        nii = self._make(tmp_path, "sub-1_run-2_part-mag_MP2RAGE")
+        split_volumes(
+            nii,
+            {"volumes": [{"suffix": "inv-1_MP2RAGE"}, {"suffix": "inv-2_MP2RAGE"}]},
+        )
+        assert (tmp_path / "sub-1_run-2_inv-2_part-mag_MP2RAGE.nii.gz").exists()
+
+    def test_per_volume_keys(self, tmp_path):
+        nii = self._make(
+            tmp_path, "sub-1_MP2RAGE", sidecar={"InversionTime": [0.8, 2.7]}
+        )
+        spec = {
+            "per_volume_keys": ["InversionTime", "FlipAngle"],
+            "volumes": [{"suffix": "inv-1_MP2RAGE"}, {"suffix": "inv-2_MP2RAGE"}],
+        }
+        split_volumes(nii, spec)
+        inv2 = json.loads((tmp_path / "sub-1_inv-2_MP2RAGE.json").read_text())
+        assert inv2 == {"InversionTime": 2.7}
+
+    def test_per_volume_key_wrong_length(self, tmp_path):
+        nii = self._make(tmp_path, "sub-1_MP2RAGE", sidecar={"InversionTime": 0.8})
+        spec = {
+            "per_volume_keys": ["InversionTime"],
+            "volumes": [{"suffix": "inv-1_MP2RAGE"}, {"suffix": "inv-2_MP2RAGE"}],
+        }
+        with pytest.raises(ValueError, match="not one value per volume"):
+            split_volumes(nii, spec)
+        assert nii.exists()
+
+    def test_volume_count_mismatch(self, tmp_path):
+        nii = self._make(tmp_path, "sub-1_flip-1_MTw", n_vols=3)
+        with pytest.raises(ValueError, match="3 volume"):
+            split_volumes(nii, self.MT_SPEC)
+        assert nii.exists()
+
+    def test_side_files_left_behind(self, tmp_path):
+        nii = self._make(tmp_path, "sub-1_flip-1_MTw")
+        (tmp_path / "sub-1_flip-1_MTw.bval").write_text("0 0")
+        with pytest.raises(ValueError, match="side files"):
+            split_volumes(nii, self.MT_SPEC)
+
+    def test_existing_output(self, tmp_path):
+        nii = self._make(tmp_path, "sub-1_flip-1_MTw")
+        self._make(tmp_path, "sub-1_flip-1_mt-on_MTS", n_vols=1)
+        with pytest.raises(ValueError, match="already exist"):
+            split_volumes(nii, self.MT_SPEC)
+        assert nii.exists()
+
+    def test_ignores_json(self, tmp_path):
+        self._make(tmp_path, "sub-1_flip-1_MTw", sidecar={})
+        assert not split_volumes(tmp_path / "sub-1_flip-1_MTw.json", self.MT_SPEC)

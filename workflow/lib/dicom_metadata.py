@@ -8,14 +8,17 @@ now; sidecars from other DICOMs (e.g. Siemens) are left as they are.
 
 For a Bruker enhanced series:
 
-- every sidecar: volume loop structure (NumberOfCoils, VolumeLoopOrder,
-  VolumeLoopSizes) and, for series written by the clean stage, where they came
-  from (SourceSeriesNumber, DoubleSampleIndex, CycleIndex)
+- every sidecar: volume loop structure (VolumeLoopOrder, VolumeLoopSizes,
+  and NumberOfCoils when the coils are separate volumes) and, for series
+  written by the clean stage, where they came from (SourceSeriesNumber,
+  DoubleSampleIndex, CycleIndex)
 - *_dwi: .bval/.bvec, .bmat, and for dtiEpiFreeShapes .shapeperdir/.shp*/.freqs,
   repeated to one entry per volume when volumes hold more than the diffusion
   directions (e.g. coils)
 - data with echoes stacked in the volumes (an ECHO loop): EchoTimes, NumberOfEchoes
-- *_inv-<n>_*_MP2RAGE: the MP2RAGE fields of inversion n
+- *_inv-<n>_*_MP2RAGE: the MP2RAGE fields of inversion n; *_MP2RAGE without
+  inv (both inversions in one 4D file): InversionTime and FlipAngle per
+  inversion, for the split_volumes fix
 
 BIDSIGNORE lists the side files written here that are not BIDS.
 """
@@ -228,7 +231,11 @@ def volume_loops(headers) -> tuple[list, list, int] | None:
     ]
     if not labels or not contents:
         return None
-    divs = [list(c.DimensionIndexValues) for c in contents]
+    # a single index value is read as an int
+    divs = [
+        [v] if isinstance(v := c.DimensionIndexValues, int) else list(v)
+        for c in contents
+    ]
     order, sizes = [], []
     for k, label in enumerate(labels):
         n = len({d[k] for d in divs})
@@ -481,8 +488,12 @@ def repeat_per_volume(prefix: str, n_vols: int) -> list:
 # ── MP2RAGE ──────────────────────────────────────────────────────────────────
 
 
-def mp2rage_fields(method: dict, inv_index: int) -> tuple[dict, list]:
-    """BIDS MP2RAGE fields of inversion inv_index (1-based), and missing ones."""
+def mp2rage_fields(method: dict, inv_index: int | None) -> tuple[dict, list]:
+    """
+    BIDS MP2RAGE fields of inversion inv_index (1-based), and missing ones.
+    With inv_index None (both inversions in one 4D file), InversionTime and
+    FlipAngle hold one value per inversion, for the split_volumes fix.
+    """
     frq = get_float(method, "PVM_FrqRef")
     tr_ms = get_float(method, "PVM_RepetitionTime")
     tre_ms = get_float(method, "EchoRepTime")
@@ -497,14 +508,19 @@ def mp2rage_fields(method: dict, inv_index: int) -> tuple[dict, list]:
     else:
         number_shots = None
 
-    i = inv_index - 1
+    if inv_index is None:
+        inv_time, flip = tis or None, fas or None
+    else:
+        i = inv_index - 1
+        inv_time = tis[i] if len(tis) > i else None
+        flip = fas[i] if len(fas) > i else None
     values = {
         "MagneticFieldStrength": round(frq / GAMMA_H, 4) if frq else None,
         "RepetitionTimePreparation": round(tr_ms / 1e3, 6) if tr_ms else None,
         "RepetitionTimeExcitation": round(tre_ms / 1e3, 6) if tre_ms else None,
         "NumberShots": number_shots,
-        "InversionTime": tis[i] if len(tis) > i else None,
-        "FlipAngle": fas[i] if len(fas) > i else None,
+        "InversionTime": inv_time,
+        "FlipAngle": flip,
     }
     fields = {k: v for k, v in values.items() if v is not None}
     return fields, [k for k, v in values.items() if v is None]
@@ -558,9 +574,10 @@ def add_series_metadata(json_path: Path, headers: list, series_number: int) -> d
                 entry["notes"].append(msg)
             order, sizes = [], []
         else:
-            updates["NumberOfCoils"] = (
-                sizes[order.index("COIL")] if "COIL" in order else 1
-            )
+            # Only for separate coil images in the file (not the number of
+            # receive coils, which may have been combined by the scanner)
+            if "COIL" in order:
+                updates["NumberOfCoils"] = sizes[order.index("COIL")]
             updates["VolumeLoopOrder"] = order
             updates["VolumeLoopSizes"] = sizes
 
@@ -586,10 +603,11 @@ def add_series_metadata(json_path: Path, headers: list, series_number: int) -> d
             if n_vols is not None:
                 entry["warnings"] += repeat_per_volume(prefix, n_vols)
 
-    # MP2RAGE inversion fields
+    # MP2RAGE inversion fields; for a 4D file with both inversions (split by
+    # the split_volumes fix), one InversionTime / FlipAngle per inversion
     inv = re.search(r"_inv-(\d+)_", json_path.name)
-    if suffix == "MP2RAGE" and inv and method:
-        fields, missing = mp2rage_fields(method, int(inv.group(1)))
+    if suffix == "MP2RAGE" and method:
+        fields, missing = mp2rage_fields(method, int(inv.group(1)) if inv else None)
         updates.update(fields)
         if missing:
             warn(f"MP2RAGE fields missing from the Bruker method: {missing}")

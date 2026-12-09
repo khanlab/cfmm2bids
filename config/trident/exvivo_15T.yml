@@ -12,7 +12,9 @@ stages:
   query: ./0_query
   filter: ./1_filter
   download: ./2_download
+  clean: ./2b_clean
   convert: ./3_convert
+  metadata: ./3b_metadata
   fix: ./4_fix
 
 # Final output directory for the uncorrected BIDS dataset (OPTIONAL)
@@ -62,11 +64,37 @@ cfmm2tar_download_options: "--skip-derived"
 merge_duplicate_studies: false
 download_cache: ./download_cache
 
+# ── Clean ─────────────────────────────────────────────────────────────────────
+# complex Bruker MEGRE: split into real / imaginary series
+clean_dicom: true
+
+# ── Metadata ──────────────────────────────────────────────────────────────────
+# Bruker DICOM metadata (bval/bvec, .bmat, echo times, MP2RAGE fields, coils)
+extract_metadata: true
+
 # ── Fixes post-conversion ─────────────────────────────────────────────────────
 post_convert_fixes:
-  - name: mts_ref_reptime_excitation
+  # MT: 4D [MT off, MT on] -> one MTS file each
+  - name: split_mt
+    action: split_volumes
+    pattern: "*_MTw.nii.gz"
+    volumes:
+      - suffix: mt-off_MTS
+        json: {MagnetizationTransfer: false}
+      - suffix: mt-on_MTS
+        json: {MagnetizationTransfer: true}
+  # MP2RAGE: 4D [inv 1, inv 2] -> one file per inversion; the metadata stage
+  # writes InversionTime / FlipAngle per inversion
+  - name: split_mp2rage
+    action: split_volumes
+    pattern: "*_MP2RAGE.nii.gz"
+    per_volume_keys: [InversionTime, FlipAngle]
+    volumes:
+      - suffix: inv-1_part-mag_MP2RAGE
+      - suffix: inv-2_part-mag_MP2RAGE
+  - name: mts_reptime_excitation
     action: rename_json_keys
-    pattern: "*flip-2_mt-off_MTS.json"
+    pattern: "*_MTS.json"
     rename:
       RepetitionTime: RepetitionTimeExcitation
   - name: rebuild_scans_tsv

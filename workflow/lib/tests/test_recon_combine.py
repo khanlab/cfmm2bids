@@ -10,6 +10,8 @@ import nibabel as nib
 import numpy as np
 import pytest
 
+from lib import utils
+
 SCRIPTS = Path(__file__).parent.parent.parent / "scripts"
 SHAPE = (24, 24, 12)
 # COIL outer, DIFFUSION inner (as written by the heudiconv hook)
@@ -126,7 +128,7 @@ def test_combines_coils_and_keeps_volume_order(session, tmp_path):
     )
 
     sidecar = json.loads(Path(f"{base}.json").read_text())
-    assert sidecar["NumberOfCoils"] == 1
+    assert "NumberOfCoils" not in sidecar
     assert sidecar["VolumeLoopOrder"] == ["CYCLE", "DIFFUSION"]
     assert sidecar["VolumeLoopSizes"] == [2, 3]
     assert sidecar["CoilCombination"]["CombineType"] == 1
@@ -211,7 +213,12 @@ def load_functions():
             and all(isinstance(t, ast.Name) and t.id.isupper() for t in n.targets)
         )
     ]
-    namespace = {"Path": Path}
+    namespace = {
+        "Path": Path,
+        "build_stem": utils.build_stem,
+        "parse_stem": utils.parse_stem,
+        "set_entity": utils.set_entity,
+    }
     exec(compile(ast.Module(body=body, type_ignores=[]), "recon", "exec"), namespace)
     return types.SimpleNamespace(**namespace)
 

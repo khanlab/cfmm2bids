@@ -17,6 +17,7 @@ from lib.dicom_metadata import (
 from lib.tests.test_split_dicom import (
     COIL,
     COMPLEX,
+    CYCLE,
     DIFFUSION,
     DOUBLE,
     ECHO,
@@ -170,3 +171,66 @@ def test_volumes_split_by_heuristic_is_a_note(tmp_path):
     assert entries[0]["status"] == "updated"
     assert not entries[0]["warnings"]
     assert "do not match" in entries[0]["notes"][0]
+
+
+MP2RAGE_METHOD = """##$MPRAGE_InversionTime=( 2 )
+800 2700
+##$MPRAGE_FlipAngle=( 2 )
+7 6
+##$PVM_RepetitionTime=6000
+##$EchoRepTime=10
+##$PVM_FrqRef=( 8 )
+@8*(638.7)
+##$PVM_Matrix=( 3 )
+4 4 4
+"""
+
+
+def test_mp2rage_4d_then_split_volumes(tmp_path):
+    """Both inversions in one 4D file: per-inversion lists, then split by the fix."""
+    from lib.bids_fixes import split_volumes
+
+    download_dir = make_tar(
+        tmp_path, {120001: ([(CYCLE, 2), (SLICE, 3)], MP2RAGE_METHOD)}
+    )
+    session = tmp_path / "bids"
+    prefix = make_sidecar(session, "sub-1_MP2RAGE", 120001, n_vols=2)
+    entries = add_session_metadata(session, list(download_dir.glob("*.tar")))
+    assert not entries[0]["warnings"]
+    sidecar = json.loads(prefix.with_suffix(".json").read_text())
+    assert sidecar["InversionTime"] == [0.8, 2.7]
+    assert sidecar["FlipAngle"] == [7, 6]
+    assert sidecar["RepetitionTimePreparation"] == 6
+    assert sidecar["VolumeLoopSizes"] == [2]
+    assert "NumberOfCoils" not in sidecar  # no separate coil images
+
+    split_volumes(
+        prefix.with_suffix(".nii.gz"),
+        {
+            "per_volume_keys": ["InversionTime", "FlipAngle"],
+            "volumes": [
+                {"suffix": "inv-1_part-mag_MP2RAGE"},
+                {"suffix": "inv-2_part-mag_MP2RAGE"},
+            ],
+        },
+    )
+    anat = session / "anat"
+    assert sorted(p.name for p in anat.iterdir()) == [
+        "sub-1_inv-1_part-mag_MP2RAGE.json",
+        "sub-1_inv-1_part-mag_MP2RAGE.nii.gz",
+        "sub-1_inv-2_part-mag_MP2RAGE.json",
+        "sub-1_inv-2_part-mag_MP2RAGE.nii.gz",
+    ]
+    inv2 = json.loads((anat / "sub-1_inv-2_part-mag_MP2RAGE.json").read_text())
+    assert inv2["InversionTime"] == 2.7 and inv2["FlipAngle"] == 6
+    assert inv2["RepetitionTimePreparation"] == 6
+    assert "VolumeLoopSizes" not in inv2 and "VolumeLoopOrder" not in inv2
+
+
+def test_mp2rage_split_by_heuristic(tmp_path):
+    download_dir = make_tar(tmp_path, {120001: ([(SLICE, 3)], MP2RAGE_METHOD)})
+    session = tmp_path / "bids"
+    prefix = make_sidecar(session, "sub-1_inv-2_part-mag_MP2RAGE", 120001, n_vols=1)
+    add_session_metadata(session, list(download_dir.glob("*.tar")))
+    sidecar = json.loads(prefix.with_suffix(".json").read_text())
+    assert sidecar["InversionTime"] == 2.7 and sidecar["FlipAngle"] == 6

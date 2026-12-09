@@ -87,12 +87,12 @@ Outputs:
 
 ### 3b. Metadata Stage (`results/3b_metadata`) (optional)
 Adds DICOM header information that dcm2niix does not write. This is controlled by `extract_metadata` in the config (default: `false`; when false, the fix stage reads the convert output directly). Each sidecar is matched to its DICOM series by the `SeriesNumber` dcm2niix writes in it, so this does not depend on the heuristic's file names, and works with or without the clean stage (it reads the same tar files heudiconv converted). Currently only Bruker enhanced DICOMs are handled; sidecars from other DICOMs are left unchanged:
-- all series: `NumberOfCoils`, `VolumeLoopOrder` and `VolumeLoopSizes` (the loops that make up the 4th dimension, outer to inner), plus `SourceSeriesNumber`, and `DoubleSampleIndex` / `CycleIndex` for series split by the clean stage
+- all series: `VolumeLoopOrder` and `VolumeLoopSizes` (the loops that make up the 4th dimension, outer to inner), `NumberOfCoils` when the coils are stored as separate volumes (it is left out when the file holds no separate coil images, e.g. coils already combined by the scanner), plus `SourceSeriesNumber`, and `DoubleSampleIndex` / `CycleIndex` for series split by the clean stage
 - `*_dwi`: `.bval`/`.bvec` (from the b-matrices, with b0 volumes added), `.bmat`, and for dtiEpiFreeShapes `.shapeperdir`, `.shp*` and `.freqs`; repeated to one entry per volume when the volumes hold more than the diffusion directions (e.g. coils)
 - data with echoes stacked in the volumes (e.g. MEGRE): `EchoTimes`, `NumberOfEchoes`
-- `*_inv-<n>_*_MP2RAGE`: the BIDS MP2RAGE fields of inversion n
+- `*_inv-<n>_*_MP2RAGE`: the BIDS MP2RAGE fields of inversion n; `*_MP2RAGE` without `inv` (both inversions in one 4D file): the same fields, with `InversionTime` and `FlipAngle` listing one value per inversion, for the `split_volumes` fix to split
 
-The non-BIDS side files are added to `.bidsignore` automatically. The stage fails when only some of the double samples of a series were converted: the clean stage splits each double sample into its own series, and when the heuristic gives them the same file name, each one overwrites the previous one. Include `{item}` in the template of such keys so each double sample gets its own file, as the run entity (e.g. `_dir-PA_run-{item:01d}_part-real_dwi`) or at the end of the acq label (e.g. `acq-dtiDS{item:01d}`); the recon stage removes it again when combining the double samples. The code is in `workflow/lib/dicom_metadata.py`. Heuristic hooks (`custom_callable`) should only do what changes which files exist (e.g. splitting a 4D file, or naming unsplit real/imaginary files); see `heuristics/custom/exvivo_extras.py`.
+The non-BIDS side files are added to `.bidsignore` automatically. The stage fails when only some of the double samples of a series were converted: the clean stage splits each double sample into its own series, and when the heuristic gives them the same file name, each one overwrites the previous one. Include `{item}` in the template of such keys so each double sample gets its own file, as the run entity (e.g. `_dir-PA_run-{item:01d}_part-real_dwi`) or at the end of the acq label (e.g. `acq-dtiDS{item:01d}`); the recon stage removes it again when combining the double samples. The code is in `workflow/lib/dicom_metadata.py`. Files that need splitting (e.g. MT off/on or MP2RAGE inversions in one 4D file) are split in the fix stage with `split_volumes`, after this stage has described the whole series. Complex Bruker data needs `clean_dicom: true`, so that the real and imaginary parts are separate series the heuristic can name (`part-real` / `part-imag`).
 
 Outputs:
 - `bids-staging/sub-*/ses-*/` - Converted data with the added metadata (NIfTI files are hard-linked to the convert stage when possible)
@@ -105,6 +105,7 @@ Applies post-conversion fixes to the BIDS dataset. Available fix actions:
 - **update_json**: Update JSON sidecar metadata (e.g., add PhaseEncodingDirection)
 - **fix_orientation**: Reorient NIfTI files to canonical RAS+ orientation
 - **gen_mp2rage_uni_den**: Generate a noise-robust MP2RAGE UNI-DEN T1w image from UNI, INV1, and INV2
+- **split_volumes**: Split a 4D NIfTI into one file per volume, each with its own name and sidecar fields (e.g. MT off/on, MP2RAGE inversions)
 
 Outputs:
 - `bids-staging/sub-*/ses-*/` - Intermediate fixed BIDS data per subject/session
@@ -128,9 +129,9 @@ Only reconned series are written: anything in the derivatives dataset has been r
 
 Defaults for the recon options are in `config/recon.yml`; any option under `recon:` in your config overrides them.
 
-**Coil combination** (`coil_combine`) uses `workflow/lib/rcvr_coil_combine.py`. A series is combined when its JSON sidecar shows separate coils, with coil as the outer volume loop (`NumberOfCoils`, `VolumeLoopOrder` and `VolumeLoopSizes`, written by the metadata stage), and both its `part-real` and `part-imag` files exist. Coils named in `quad_coils` in `config/recon.yml` (matched against `CoilString` in the sidecar) are combined as quad coils (combinetype 1); any other coil has its receiver sensitivities estimated from the data (combinetype 2). 2D or 3D processing comes from `MRAcquisitionType`. The combined data are written as float32 `part-real`/`part-imag` files, normalized to the noise standard deviation by prewhitening. The sidecar records the combination (`CoilCombination`), and per-volume DWI files (`.bval`, `.bvec`, `.bmat`, `.shapeperdir`, `.freqs`) are trimmed to one coil's worth of volumes.
+**Coil combination** (`coil_combine`) uses `workflow/lib/rcvr_coil_combine.py`. A series is combined when its JSON sidecar shows separate coils, with coil as the outer volume loop (`NumberOfCoils`, `VolumeLoopOrder` and `VolumeLoopSizes`, written by the metadata stage), and both its `part-real` and `part-imag` files exist. Coils named in `quad_coils` in `config/recon.yml` (matched against `CoilString` in the sidecar) are combined as quad coils (combinetype 1); any other coil has its receiver sensitivities estimated from the data (combinetype 2). 2D or 3D processing comes from `MRAcquisitionType`. The combined data are written as float32 `part-real`/`part-imag` files, normalized to the noise standard deviation by prewhitening. The sidecar records the combination (`CoilCombination`, with `NumberOfCoilsCombined`) and loses `NumberOfCoils`, and per-volume DWI files (`.bval`, `.bvec`, `.bmat`, `.shapeperdir`, `.freqs`) are trimmed to one coil's worth of volumes.
 
-**Double-sample combination** (`dsamp_combine`) combines the double samples of a series, using `combine_coils` in `workflow/lib/rcvr_coil_combine.py` with combinetype 3 (the double samples are treated like coils: their sensitivities are estimated from the data, without prewhitening). The double samples of a series are the `part-real`/`part-imag` files in the same folder with the same `SourceSeriesNumber`, ordered by `DoubleSampleIndex`; both fields are written by the metadata stage from the clean stage's private DICOM block, so file names do not matter. The coils must already be combined (`NumberOfCoils` 1), so a series with separate coils needs `coil_combine: true` as well. The result keeps the first double sample's sidecar and per-volume DWI files, and its name, without what tells the double samples apart: the `run` entity (`dir-PA_run-1` / `dir-PA_run-2` become `dir-PA`) and/or a trailing `DS<n>` in the `acq` label (`acq-dtiDS1` becomes `acq-dti`; `acq-DS1` is dropped entirely). True runs (separate DICOM series, told apart by `SourceSeriesNumber`) that would then get the same name are numbered `run-1`, `run-2`, ... in order of `AcquisitionTime`, in their BIDS position. So with `run-{item:01d}` in the heuristic, two true runs of two double samples (`run-1` to `run-4`) give `run-1` and `run-2`. If the names differ in any other way, the first double sample's name is kept, with a warning in the QC report; a warning is also given when the double samples of a series have different `AcquisitionTime`. The sidecar loses `DoubleSampleIndex` and records the combination in `DoubleSampleCombination` (`CombineType`, `NumberOfSamplesCombined`, and the `SeriesNumbers` of the double samples). Series with separate coils, or double samples with different volume loops, are skipped and reported in the QC; when coil combination also ran, those series are kept coil-combined only. A series with only one double sample makes the job fail (see the metadata stage).
+**Double-sample combination** (`dsamp_combine`) combines the double samples of a series, using `combine_coils` in `workflow/lib/rcvr_coil_combine.py` with combinetype 3 (the double samples are treated like coils: their sensitivities are estimated from the data, without prewhitening). The double samples of a series are the `part-real`/`part-imag` files in the same folder with the same `SourceSeriesNumber`, ordered by `DoubleSampleIndex`; both fields are written by the metadata stage from the clean stage's private DICOM block, so file names do not matter. The coils must already be combined (no `NumberOfCoils` above 1 in the sidecar), so a series with separate coils needs `coil_combine: true` as well. The result keeps the first double sample's sidecar and per-volume DWI files, and its name, without what tells the double samples apart: the `run` entity (`dir-PA_run-1` / `dir-PA_run-2` become `dir-PA`) and/or a trailing `DS<n>` in the `acq` label (`acq-dtiDS1` becomes `acq-dti`; `acq-DS1` is dropped entirely). True runs (separate DICOM series, told apart by `SourceSeriesNumber`) that would then get the same name are numbered `run-1`, `run-2`, ... in order of `AcquisitionTime`, in their BIDS position. So with `run-{item:01d}` in the heuristic, two true runs of two double samples (`run-1` to `run-4`) give `run-1` and `run-2`. If the names differ in any other way, the first double sample's name is kept, with a warning in the QC report; a warning is also given when the double samples of a series have different `AcquisitionTime`. The sidecar loses `DoubleSampleIndex` and records the combination in `DoubleSampleCombination` (`CombineType`, `NumberOfSamplesCombined`, and the `SeriesNumbers` of the double samples). Series with separate coils, or double samples with different volume loops, are skipped and reported in the QC; when coil combination also ran, those series are kept coil-combined only. A series with only one double sample makes the job fail (see the metadata stage).
 
 Outputs:
 - `bids-staging/sub-*/ses-*/` - Recon results per subject/session (intermediate)
@@ -389,6 +390,23 @@ post_convert_fixes:
     action: gen_mp2rage_uni_den
     multiplying_factor: 6   # optional, default 6 (range 1-10)
     output_acq: MP2RAGEpostproc  # optional, controls acq- entity in output filename
+
+  - name: split_mt
+    pattern: "anat/*_MTw.nii.gz"
+    action: split_volumes
+    volumes:                 # in volume order
+      - suffix: mt-off_MTS   # replaces the input's suffix (entities put in BIDS order)
+        json: {MagnetizationTransfer: false}
+      - suffix: mt-on_MTS
+        json: {MagnetizationTransfer: true}
+
+  - name: split_mp2rage
+    pattern: "anat/*_MP2RAGE.nii.gz"
+    action: split_volumes
+    per_volume_keys: [InversionTime, FlipAngle]  # one value per volume in the sidecar
+    volumes:
+      - suffix: inv-1_part-mag_MP2RAGE
+      - suffix: inv-2_part-mag_MP2RAGE
 
   - name: import_offline_sp2d
     action: copy_from_path

@@ -1,7 +1,5 @@
 import fnmatch
 
-from custom.exvivo_extras import custom_callable  # noqa
-
 
 def create_key(template, outtype=("nii.gz",), annotation_classes=None):
     if template is None or not template:
@@ -20,7 +18,7 @@ def infotodict(seqinfo):
         dim3=2880 → real + imag concatenated (720 × 4), used for MCPC-3D-S
     - MP2RAGE (MP2RAGE_2Echo_100iso):
         dim3=100, VOLUME       → Bruker UNI reconstruction (single, no denoised copy)
-        dim3=200, NON_PARALLEL → INV1 + INV2 concatenated → split with bruker_mp2rage_to_bids.py
+        dim3=200, NON_PARALLEL → INV1 + INV2 concatenated → split by the split_volumes fix
     - DWI: single series per acquisition; bval/bvec extracted from tag (0177,1100).
     """
 

@@ -380,9 +380,10 @@ heudiconv_options: '--minmeta --use-enhanced-dicom --no-sanitize-jsons'
 # to its DICOM series by SeriesNumber, so this works with any heuristic, with
 # or without the clean stage. Currently for Bruker enhanced DICOMs only
 # (sidecars from other DICOMs are left unchanged):
-#   - all series: NumberOfCoils, VolumeLoopOrder, VolumeLoopSizes (how the 4th
-#     dimension is built), and SourceSeriesNumber / DoubleSampleIndex /
-#     CycleIndex for series split by the clean stage
+#   - all series: VolumeLoopOrder, VolumeLoopSizes (how the 4th dimension is
+#     built), NumberOfCoils when the coils are separate volumes, and
+#     SourceSeriesNumber / DoubleSampleIndex / CycleIndex for series split by
+#     the clean stage
 #   - *_dwi: .bval/.bvec, plus .bmat and (dtiEpiFreeShapes) .shapeperdir,
 #     .shp*, .freqs, repeated to one entry per volume when needed
 #   - echoes stacked in the volumes (e.g. MEGRE): EchoTimes, NumberOfEchoes
@@ -461,6 +462,28 @@ post_convert_fixes:
   #   #   - "dwi/sub-{subject}_ses-{session}_acq-sp2d_dwi.nii.gz"
   #   #   - "dwi/sub-{subject}_ses-{session}_acq-sp2d_dwi.bval"
   #   #   - "dwi/sub-{subject}_ses-{session}_acq-sp2d_dwi.bvec"
+
+  # Example 8: Split a 4D NIfTI into one file per volume
+  #   Each item of volumes names the file of one volume (in volume order):
+  #   its suffix (with any entities to add, put in BIDS order) replaces the
+  #   input's suffix, and json sets fields in its sidecar. per_volume_keys are
+  #   sidecar fields with one value per volume (e.g. written by the metadata
+  #   stage for a 4D MP2RAGE); each output gets its own value.
+  # - name: split_mt
+  #   pattern: "anat/*_MTw.nii.gz"
+  #   action: split_volumes
+  #   volumes:
+  #     - suffix: mt-off_MTS
+  #       json: {MagnetizationTransfer: false}
+  #     - suffix: mt-on_MTS
+  #       json: {MagnetizationTransfer: true}
+  # - name: split_mp2rage
+  #   pattern: "anat/*_MP2RAGE.nii.gz"
+  #   action: split_volumes
+  #   per_volume_keys: [InversionTime, FlipAngle]
+  #   volumes:
+  #     - suffix: inv-1_part-mag_MP2RAGE
+  #     - suffix: inv-2_part-mag_MP2RAGE
 
 # Lines to add to the .bidsignore file
 # bidsignore:

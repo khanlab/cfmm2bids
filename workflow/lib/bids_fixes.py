@@ -19,6 +19,8 @@ from typing import Any, Literal
 import nibabel as nib
 import numpy as np
 
+from . import utils
+
 logger = logging.getLogger(__name__)
 
 # --- global registry ---
@@ -782,6 +784,104 @@ def split_multiecho_nifti(path: Path, spec: dict) -> bool:
     if json_path.exists():
         json_path.unlink()
 
+    return True
+
+
+@register_fix("split_volumes")
+def split_volumes(path: Path, spec: dict) -> bool:
+    """Split a 4D NIfTI into one file per volume, named and described per volume.
+
+    ``volumes`` lists the output files in volume order, one per volume of the
+    input. Each item has ``suffix``: entities and suffix that replace the
+    input's suffix (e.g. ``mt-off_MTS`` turns ``..._flip-1_MTw`` into
+    ``..._flip-1_mt-off_MTS``; entities are put in BIDS order), and optionally
+    ``json``: fields set in that volume's sidecar. Sidecar fields listed in
+    ``per_volume_keys`` hold one value per volume (as written by the metadata
+    stage); each output gets its own value. VolumeLoopOrder / VolumeLoopSizes
+    are removed, as each output holds a single volume.
+
+    Raises when the number of volumes does not match ``volumes``, when the
+    input has side files other than its sidecar, or when an output exists.
+    """
+    if path.name.endswith(".nii.gz"):
+        ext = ".nii.gz"
+    elif path.suffix == ".nii":
+        ext = ".nii"
+    else:
+        return False
+    volumes = spec.get("volumes") or []
+    stem = path.name[: -len(ext)]
+    parsed = utils.parse_stem(stem)
+    if parsed is None:
+        raise ValueError(f"split_volumes: {path.name} is not a BIDS file name")
+    entities, _ = parsed
+
+    img = nib.load(path)
+    n_vols = img.shape[3] if len(img.shape) == 4 else 1
+    if n_vols != len(volumes):
+        raise ValueError(
+            f"split_volumes: {path.name} has {n_vols} volume(s), but "
+            f"{len(volumes)} are listed in 'volumes'"
+        )
+
+    json_path = path.parent / f"{stem}.json"
+    others = [p for p in path.parent.glob(f"{stem}.*") if p not in (path, json_path)]
+    if others:
+        raise ValueError(
+            f"split_volumes: {path.name} has side files that would be left "
+            f"behind: {sorted(p.name for p in others)}"
+        )
+    sidecar = json.loads(json_path.read_text()) if json_path.exists() else None
+
+    per_volume = {}
+    for key in spec.get("per_volume_keys", []):
+        if sidecar is None or key not in sidecar:
+            logger.warning(f"split_volumes: {key} not in the sidecar of {path.name}")
+            continue
+        values = sidecar[key]
+        if not isinstance(values, list) or len(values) != n_vols:
+            raise ValueError(
+                f"split_volumes: {key} of {path.name} is {values!r}, not one "
+                f"value per volume ({n_vols})"
+            )
+        per_volume[key] = values
+
+    # Output names
+    out_stems = []
+    for vol in volumes:
+        new = utils.parse_stem(f"x-x_{vol['suffix']}")
+        if new is None:
+            raise ValueError(f"split_volumes: invalid suffix {vol['suffix']!r}")
+        new_entities, new_suffix = new
+        out = entities
+        for key, label in new_entities[1:]:
+            if key not in utils.BIDS_ENTITY_ORDER:
+                raise ValueError(f"split_volumes: unknown BIDS entity {key!r}")
+            out = utils.set_entity(out, key, label)
+        out_stems.append(utils.build_stem(out, new_suffix))
+    if len(set(out_stems)) != len(out_stems):
+        raise ValueError(f"split_volumes: output names are not unique: {out_stems}")
+    existing = [s for s in out_stems if (path.parent / f"{s}{ext}").exists()]
+    if existing:
+        raise ValueError(f"split_volumes: outputs already exist: {existing}")
+
+    for i, (vol, out_stem) in enumerate(zip(volumes, out_stems, strict=True)):
+        nib.save(img.slicer[..., i], path.parent / f"{out_stem}{ext}")
+        if sidecar is not None:
+            out_json = {
+                k: v
+                for k, v in sidecar.items()
+                if k not in ("VolumeLoopOrder", "VolumeLoopSizes")
+            }
+            out_json.update({k: v[i] for k, v in per_volume.items()})
+            out_json.update(vol.get("json", {}))
+            with open(path.parent / f"{out_stem}.json", "w") as f:
+                json.dump(out_json, f, indent=2)
+                f.write("\n")
+        logger.info(f"split_volumes: {path.name} volume {i} → {out_stem}{ext}")
+
+    path.unlink()
+    json_path.unlink(missing_ok=True)
     return True
 
 
