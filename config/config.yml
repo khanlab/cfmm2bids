@@ -437,6 +437,12 @@ post_convert_fixes:
 #   Coils listed as quad coils are combined with combinetype=1, any other coil
 #   with combinetype=2. The list of quad coils ("quad_coils") and other recon
 #   defaults are in config/recon.yml; any option set here overrides them.
+# dsamp_combine: combines the double samples of complex series (same
+#   SourceSeriesNumber, ordered by DoubleSampleIndex) with combinetype=3. The
+#   coils must already be combined (use coil_combine as well for data with
+#   separate coils). The heuristic must give each double sample its own file
+#   with {item}, as run-{item:01d} or acq-<label>DS{item:01d}; the combined
+#   file drops it again (true runs are numbered run-1, run-2, ...).
 # Requires clean_dicom: true and extract_metadata: true.
 # Default: both false (recon stage not run)
 recon:

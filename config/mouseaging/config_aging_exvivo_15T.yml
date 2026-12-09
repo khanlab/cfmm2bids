@@ -83,7 +83,7 @@ extract_metadata: true
 # <final_bids_dir>/derivatives/recon_combine_v<version>
 recon:
   coil_combine: true
-  dsamp_combine: false
+  dsamp_combine: true
 
 # ── Fixes post-conversion ─────────────────────────────────────────────────────
 post_convert_fixes:

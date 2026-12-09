@@ -29,16 +29,16 @@ def infotodict(seqinfo):
         "sub-{subject}/{session}/dwi/sub-{subject}_{session}_dwi"
     )
     dwi_multidwienc_real = create_key(
-        "sub-{subject}/{session}/dwi/sub-{subject}_{session}_acq-dtiEpiFreeShapesDS{item:01d}_dir-PA_part-real_dwi"
+        "sub-{subject}/{session}/dwi/sub-{subject}_{session}_acq-dtiEpiFreeShapes_dir-PA_run-{item:01d}_part-real_dwi"
     )
     dwi_multidwienc_imag = create_key(
-        "sub-{subject}/{session}/dwi/sub-{subject}_{session}_acq-dtiEpiFreeShapesDS{item:01d}_dir-PA_part-imag_dwi"
+        "sub-{subject}/{session}/dwi/sub-{subject}_{session}_acq-dtiEpiFreeShapes_dir-PA_run-{item:01d}_part-imag_dwi"
     )
     dwi_multidwienc_RPE_real = create_key(
-        "sub-{subject}/{session}/dwi/sub-{subject}_{session}_acq-dtiEpiFreeShapesDS{item:01d}_dir-AP_part-real_dwi"
+        "sub-{subject}/{session}/dwi/sub-{subject}_{session}_acq-dtiEpiFreeShapes_dir-AP_run-{item:01d}_part-real_dwi"
     )
     dwi_multidwienc_RPE_imag = create_key(
-        "sub-{subject}/{session}/dwi/sub-{subject}_{session}_acq-dtiEpiFreeShapesDS{item:01d}_dir-AP_part-imag_dwi"
+        "sub-{subject}/{session}/dwi/sub-{subject}_{session}_acq-dtiEpiFreeShapes_dir-AP_run-{item:01d}_part-imag_dwi"
     )
 
     # ── MEGRE ─────────────────────────────────────────────────
@@ -116,7 +116,7 @@ def infotodict(seqinfo):
         elif "Diff3D_4Shapes_150iso" in s.series_description:
             # look for real or imaginary in image_type for complex data
             # test b0 or RPE has dim3 = 660. actual = 47520. give some buffer incase of test with a few
-            # note: using REAL or IMAGINARY is only needed if clean_dicom: true. 
+            # note: using REAL or IMAGINARY is only needed if clean_dicom: true.
             #   If false, there is only one file and dcm2niix splits that into real/imag.
             #   Recommended to use clean_dicom: true whenever complex bruker data is desired
             if s.dim3 > 2000:
@@ -133,7 +133,7 @@ def infotodict(seqinfo):
         # ── MEGRE ─────────────────────────────────────────────────
         elif "Gre3D_FA35_100iso" in s.series_description:
             # complex data is split into real and imaginary series by the clean stage
-            # note: using REAL or IMAGINARY is only needed if clean_dicom: true. 
+            # note: using REAL or IMAGINARY is only needed if clean_dicom: true.
             #   If false, there is only one file and dcm2niix splits that into real/imag.
             #   Recommended to use clean_dicom: true whenever complex bruker data is desired
             if "REAL" in str(s.image_type):

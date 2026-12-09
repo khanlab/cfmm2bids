@@ -6,6 +6,7 @@ import tarfile
 import nibabel as nib
 import numpy as np
 import pydicom
+import pytest
 
 from lib.dicom_metadata import (
     BRUKER_METHOD_TAG,
@@ -91,11 +92,12 @@ def test_split_complex_dwi(tmp_path):
     run_clean_script(download_dir, clean_dir)
 
     session = tmp_path / "bids"
-    # ds2 real is the 4th split file; coils x diffusion = 6 volumes
-    prefix = make_sidecar(session, "sub-1_acq-anything_dwi", 25000204, n_vols=6)
+    # ds1/ds2 real are the 3rd/4th split files; coils x diffusion = 6 volumes
+    make_sidecar(session, "sub-1_acq-anything1_dwi", 25000203, n_vols=6)
+    prefix = make_sidecar(session, "sub-1_acq-anything2_dwi", 25000204, n_vols=6)
     entries = add_session_metadata(session, [clean_dir / "study.tar"])
 
-    assert entries[0]["status"] == "updated" and not entries[0]["warnings"]
+    assert all(e["status"] == "updated" and not e["warnings"] for e in entries)
     sidecar = json.loads(prefix.with_suffix(".json").read_text())
     assert sidecar["NumberOfCoils"] == 2
     assert sidecar["VolumeLoopOrder"] == ["COIL", "DIFFUSION"]
@@ -112,6 +114,24 @@ def test_split_complex_dwi(tmp_path):
     assert [float(bvec[0][1]), float(bvec[1][2])] == [1.0, 1.0]
     bmat = prefix.with_suffix(".bmat").read_text().splitlines()
     assert len(bmat) == 9 and all(len(r.split()) == 6 for r in bmat)
+
+
+def test_overwritten_double_sample_is_an_error(tmp_path):
+    """Same file name for both double samples: only the last one is left."""
+    dims = [(COMPLEX, 2), (COIL, 2), (DIFFUSION, 3), (DOUBLE, 2), (SLICE, 4)]
+    download_dir = make_tar(tmp_path, {250002: (dims, DWI_METHOD)})
+    clean_dir = tmp_path / "clean"
+    run_clean_script(download_dir, clean_dir)
+
+    session = tmp_path / "bids"
+    # Both parts converted, but only ds2 of the real part
+    make_sidecar(session, "sub-1_acq-x_part-real_dwi", 25000204, n_vols=6)
+    make_sidecar(session, "sub-1_acq-xDS1_part-imag_dwi", 25000201, n_vols=6)
+    make_sidecar(session, "sub-1_acq-xDS2_part-imag_dwi", 25000202, n_vols=6)
+    with pytest.raises(
+        ValueError, match=r"(?s)series 250002 \(REAL.*\[1, 2\].*\[2\].*\{item\}"
+    ):
+        add_session_metadata(session, [clean_dir / "study.tar"])
 
 
 def test_megre_echo_times(tmp_path):

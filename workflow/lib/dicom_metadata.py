@@ -149,13 +149,17 @@ def is_bruker_enhanced(hdr) -> bool:
     )
 
 
-def index_bruker_series(tar_files) -> dict:
+def index_bruker_series(tar_files, splits: list | None = None) -> dict:
     """
     {SeriesNumber: [(tar file, member name), ...]} for the Bruker enhanced
     DICOMs in tar_files. Folders (series) whose first file is not Bruker
     enhanced are skipped after reading that one header.
+
+    When a list is given as splits, one record per series split by the clean
+    stage is appended to it: {"tar", "series_number", "component", and the
+    split_info fields}.
     """
-    index = {}
+    index, seen = {}, set()
     for tar_file in tar_files:
         with tarfile.open(tar_file) as tf:
             folders = {}
@@ -168,9 +172,22 @@ def index_bruker_series(tar_files) -> dict:
                     hdr = _read_index_header(tf.extractfile(m))
                     if i == 0 and not is_bruker_enhanced(hdr):
                         break
-                    index.setdefault(int(hdr.SeriesNumber), []).append(
-                        (Path(tar_file), m.name)
-                    )
+                    sn = int(hdr.SeriesNumber)
+                    # The split files of a series share its folder, so check
+                    # the first file of each series number
+                    if splits is not None and (tar_file, sn) not in seen:
+                        seen.add((tar_file, sn))
+                        info = split_info(hdr, sn)
+                        if "DoubleSampleIndex" in info:
+                            splits.append(
+                                {
+                                    "tar": Path(tar_file),
+                                    "series_number": sn,
+                                    "component": complex_component(hdr),
+                                    **info,
+                                }
+                            )
+                    index.setdefault(sn, []).append((Path(tar_file), m.name))
     return index
 
 
@@ -220,6 +237,60 @@ def volume_loops(headers) -> tuple[list, list, int] | None:
             sizes.append(n)
     n_tpi = len({c.get("TemporalPositionIndex") for c in contents})
     return order, sizes, n_tpi
+
+
+def complex_component(hdr) -> str:
+    """REAL, IMAGINARY, MAGNITUDE or PHASE from ImageType ("" if none)."""
+    image_type = [str(t).upper() for t in hdr.get("ImageType", [])]
+    return next(
+        (t for t in ("REAL", "IMAGINARY", "MAGNITUDE", "PHASE") if t in image_type), ""
+    )
+
+
+def check_double_samples(splits: list, entries: list) -> None:
+    """
+    Raise an error when only some of the double samples of a series were
+    converted. The clean stage splits each double sample into its own series;
+    when the heuristic gives them all the same file name, each one overwrites
+    the previous one (heudiconv runs with --overwrite), and only the last
+    is left.
+    """
+    converted = {e["series_number"] for e in entries if e["status"] == "updated"}
+    groups = {}
+    for rec in splits:
+        key = (rec["tar"], rec["SourceSeriesNumber"], rec["component"])
+        groups.setdefault(key, []).append(rec)
+    problems = []
+    for (tar, source, component), recs in sorted(groups.items(), key=str):
+        all_ds = sorted({r["DoubleSampleIndex"] for r in recs})
+        have_ds = sorted(
+            {r["DoubleSampleIndex"] for r in recs if r["series_number"] in converted}
+        )
+        if have_ds and have_ds != all_ds:
+            files = sorted(
+                e["file"]
+                for e in entries
+                if e["status"] == "updated"
+                and e["series_number"] in {r["series_number"] for r in recs}
+            )
+            problems.append(
+                f"series {source} ({component or 'no complex component'}, "
+                f"{tar.name}): the DICOMs have DoubleSampleIndex {all_ds}, but "
+                f"only {have_ds} were converted ({', '.join(files)})"
+            )
+    if problems:
+        raise ValueError(
+            "Double samples missing after conversion:\n  - "
+            + "\n  - ".join(problems)
+            + "\nEach double sample is converted as its own series. When the "
+            "heuristic key gives them all the same file name, each one overwrites "
+            "the previous one and only the last is left. Include {item} in the "
+            "key's template so that each double sample gets its own file, as "
+            "the run entity (e.g. '..._dir-PA_run-{item:01d}_part-real_dwi') or "
+            "at the end of the acq label (e.g. '..._acq-<label>DS{item:01d}_...'). "
+            "The recon stage removes it from the name of the combined file, and "
+            "numbers true runs run-1, run-2, ..."
+        )
 
 
 def split_info(hdr, series_number: int) -> dict:
@@ -532,9 +603,11 @@ def add_series_metadata(json_path: Path, headers: list, series_number: int) -> d
 def add_session_metadata(session_dir: Path, tar_files) -> list:
     """
     Add DICOM metadata to every sidecar of a BIDS session folder (edited in
-    place). Returns one QC entry per sidecar.
+    place). Returns one QC entry per sidecar. Raises an error when only some
+    of the double samples of a series were converted (check_double_samples).
     """
-    index = index_bruker_series(tar_files)
+    splits = []
+    index = index_bruker_series(tar_files, splits)
     logger.info(f"{len(index)} Bruker enhanced series in {len(tar_files)} tar file(s)")
     headers_cache = {}
     entries = []
@@ -574,4 +647,5 @@ def add_session_metadata(session_dir: Path, tar_files) -> list:
             f"{entry['file']}: fields {entry['fields']}, files {entry['files']}"
             + (f", warnings {entry['warnings']}" if entry["warnings"] else "")
         )
+    check_double_samples(splits, entries)
     return entries

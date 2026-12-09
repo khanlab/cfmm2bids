@@ -67,6 +67,29 @@ def series_warnings(entry, defaults_file):
     return warnings
 
 
+def dsamp_warnings(entry):
+    """Warnings (as html) for one double-sample entry of a recon summary."""
+    warnings = []
+    if entry.get("status") == "skipped":
+        warnings.append(
+            "Double samples not combined: " + html.escape(entry.get("reason", ""))
+        )
+    return warnings + [html.escape(w) for w in entry.get("warnings", [])]
+
+
+def all_warnings(summary, defaults_file):
+    """(series, warning html) for every warning of a recon summary."""
+    return [
+        (e["series"], w)
+        for e in summary["series"]
+        for w in series_warnings(e, defaults_file)
+    ] + [
+        (e["series"], w)
+        for e in summary.get("dsamp_series", [])
+        for w in dsamp_warnings(e)
+    ]
+
+
 def page(title, body):
     return (
         f"<!DOCTYPE html>\n<html><head><meta charset='utf-8'>"
@@ -102,6 +125,52 @@ def series_table(summary, defaults_file):
     )
 
 
+def dsamp_table(summary):
+    rows = []
+    for e in summary["dsamp_series"]:
+        status = e.get("status", "")
+        loops = " × ".join(
+            f"{n} {s}" for n, s in zip(e["loops"], e["loop_sizes"], strict=False)
+        )
+        sources = "<br>".join(
+            f"{i}: {html.escape(Path(name).name)}"
+            for i, name in zip(
+                e["double_sample_indices"], e["double_samples"], strict=True
+            )
+        )
+        rows.append(
+            "<tr>"
+            f"<td>{html.escape(e['series'])}</td>"
+            f"<td class='{status}'>{status}</td>"
+            f"<td>{e['source_series_number']}</td>"
+            f"<td>{sources}</td>"
+            f"<td>{e.get('combine_type', '')}</td>"
+            f"<td>{e.get('acq_dim', '')}</td>"
+            f"<td>{html.escape(loops)}</td>"
+            f"<td>{'<br>'.join(dsamp_warnings(e))}</td>"
+            "</tr>"
+        )
+    return (
+        "<table><tr><th>Series (output)</th><th>Status</th>"
+        "<th>SourceSeriesNumber</th><th>Double samples (DoubleSampleIndex: file)</th>"
+        "<th>combinetype</th><th>acqDim</th><th>Volume loops</th>"
+        "<th>Warnings</th></tr>" + "".join(rows) + "</table>"
+    )
+
+
+def figures(entries, label):
+    body = []
+    for e in entries:
+        if e.get("figure"):
+            title = f"{e['series']} ({label})"
+            body += [
+                f"<h2>{html.escape(title)}</h2>",
+                f"<img src='{html.escape(e['figure'])}' "
+                f"alt='QA figure for {html.escape(title)}'>",
+            ]
+    return body
+
+
 def subject_report(summary_file, out_file, defaults_file):
     summary = json.loads(Path(summary_file).read_text())
     title = f"Recon QC: sub-{summary['subject']} ses-{summary['session']}"
@@ -111,21 +180,26 @@ def subject_report(summary_file, out_file, defaults_file):
         "<p><strong>Quad coils:</strong> "
         + (", ".join(html.escape(c) for c in summary["quad_coils"]) or "none")
         + f" (from <code>{defaults_file}</code>)</p>",
-        "<p>Only the series below with status <em>combined</em> are written to "
-        "the recon derivatives. Series without separate coils are not listed.</p>",
+        "<p>Only series with status <em>combined</em> are written to "
+        "the recon derivatives. Series without separate coils or double samples "
+        "are not listed.</p>",
         "</div>",
     ]
-    if not summary["series"]:
-        body.append("<div class='ok-box'>No series with separate coils.</div>")
-    else:
-        body += ["<h2>Series</h2>", series_table(summary, defaults_file)]
-        for e in summary["series"]:
-            if e.get("figure"):
-                body += [
-                    f"<h2>{html.escape(e['series'])}</h2>",
-                    f"<img src='{html.escape(e['figure'])}' "
-                    f"alt='QA figure for {html.escape(e['series'])}'>",
-                ]
+    dsamp_entries = summary.get("dsamp_series", [])
+    if "coil_combine" in summary["steps"]:
+        body.append("<h2>Coil combination</h2>")
+        if not summary["series"]:
+            body.append("<div class='ok-box'>No series with separate coils.</div>")
+        else:
+            body.append(series_table(summary, defaults_file))
+    if "dsamp_combine" in summary["steps"]:
+        body.append("<h2>Double-sample combination</h2>")
+        if not dsamp_entries:
+            body.append("<div class='ok-box'>No series with double samples.</div>")
+        else:
+            body.append(dsamp_table(summary))
+    body += figures(summary["series"], "coils")
+    body += figures(dsamp_entries, "double samples")
     Path(out_file).write_text(page(title, "\n".join(body)))
     logger.info(f"Wrote {out_file}")
 
@@ -137,18 +211,20 @@ def aggregate_report(summary_files, report_files, out_file, defaults_file):
         summary = json.loads(Path(summary_file).read_text())
         label = f"sub-{summary['subject']} ses-{summary['session']}"
         link = os.path.relpath(report_file, out_dir)
+        dsamp_entries = summary.get("dsamp_series", [])
         n_combined = sum(e.get("status") == "combined" for e in summary["series"])
-        n_warn = 0
-        for e in summary["series"]:
-            for w in series_warnings(e, defaults_file):
-                n_warn += 1
-                problems.append(
-                    f"<li><a href='{html.escape(link)}'>{html.escape(label)}</a> "
-                    f"&mdash; {html.escape(e['series'])}: {w}</li>"
-                )
+        n_ds = sum(e.get("status") == "combined" for e in dsamp_entries)
+        warnings = all_warnings(summary, defaults_file)
+        for series, w in warnings:
+            problems.append(
+                f"<li><a href='{html.escape(link)}'>{html.escape(label)}</a> "
+                f"&mdash; {html.escape(series)}: {w}</li>"
+            )
+        n_warn = len(warnings)
         sessions.append(
             f"<tr><td><a href='{html.escape(link)}'>{html.escape(label)}</a></td>"
             f"<td>{len(summary['series'])}</td><td>{n_combined}</td>"
+            f"<td>{len(dsamp_entries)}</td><td>{n_ds}</td>"
             f"<td class='{'warn' if n_warn else ''}'>{n_warn}</td></tr>"
         )
 
@@ -159,11 +235,12 @@ def aggregate_report(summary_files, report_files, out_file, defaults_file):
         )
     else:
         box = "<div class='ok-box'>No warnings: all coils were known quad coils "
-        box += "or combined without issues.</div>"
+        box += "and everything was combined without issues.</div>"
     body = (
         box
         + "<h2>Sessions</h2><table><tr><th>Session</th><th>Series with coils</th>"
-        + "<th>Combined</th><th>Warnings</th></tr>"
+        + "<th>Coils combined</th><th>Series with double samples</th>"
+        + "<th>Double samples combined</th><th>Warnings</th></tr>"
         + "".join(sessions)
         + "</table>"
     )
