@@ -60,10 +60,6 @@ study_filter_specs:
 # ── Bids ignore ───────────────────────────────────────────────────────────────
 bidsignore:
   - '*_MEGRE.*'     # ignored because we save as single file with 11 echoes in 4th dim, instead of bids-compliant one file per echo.
-  - '*.bmat'
-  - '*.shp*'        # sidecar for dtiEpiFreeShapes
-  - '*.freqs'       # sidecar for dtiEpiFreeShapes
-  - '*.shapeperdir' # sidecar for dtiEpiFreeShapes
 
 # ── Download ──────────────────────────────────────────────────────────────────
 credentials_file: ~/.uwo_credentials

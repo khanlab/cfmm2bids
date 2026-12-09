@@ -58,7 +58,7 @@ RECON_VERSION = 1
 recon_config = config.get("recon") or {}
 if isinstance(recon_config, list):  # also accept a list of single-key mappings
     recon_config = {k: v for item in recon_config for k, v in item.items()}
-# Defaults (e.g. the list of quad coils) come from config/recon.yml in the repo;
+# Defaults (e.g. the list of birdcage coils) come from config/recon.yml in the repo;
 # options under `recon:` in the user config override them
 RECON_DEFAULTS_FILE = Path(workflow.basedir).parent / "config" / "recon.yml"
 with open(RECON_DEFAULTS_FILE) as f:
@@ -1098,7 +1098,8 @@ rule recon_combine:
     params:
         coil_combine=coil_combine,
         dsamp_combine=dsamp_combine,
-        quad_coils=recon_config.get("quad_coils") or [],
+        birdcage_coils=recon_config.get("birdcage_coils") or [],
+        beta_val=recon_config.get("beta_val", 30),
     log:
         "logs/recon_combine/sub-{subject}_ses-{session}.log",
     threads: 1

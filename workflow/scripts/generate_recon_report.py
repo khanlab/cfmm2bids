@@ -48,19 +48,19 @@ def series_warnings(entry, defaults_file):
     status = entry.get("status")
     if status == "skipped":
         warnings.append(f"Not reconned: {html.escape(entry.get('reason', ''))}")
-    elif not entry.get("quad_coil_listed"):
+    elif not entry.get("birdcage_coil_listed"):
         coil = html.escape(entry["coil"])
         msg = (
             f"Coil <code>{coil}</code> ({entry['n_coils']} channels) is not in the "
-            "list of quad coils, so it was combined with combinetype=2 "
+            "list of birdcage coils, so it was combined with combinetype=2 "
             "(receiver sensitivities estimated from the data)."
         )
         if entry["n_coils"] == 2:
             msg += (
-                f" If this coil is a quad coil, add <code>{coil}</code> exactly as "
-                f"shown to <code>quad_coils</code> in <code>{defaults_file}</code> "
+                f" If this coil is a birdcage coil, add <code>{coil}</code> exactly as "
+                f"shown to <code>birdcage_coils</code> in <code>{defaults_file}</code> "
                 "and re-run the recon stage. <strong>Only add it if it really is a "
-                "quad coil.</strong>"
+                "birdcage coil.</strong>"
             )
         warnings.append(msg)
     warnings += [html.escape(w) for w in entry.get("warnings", [])]
@@ -110,7 +110,7 @@ def series_table(summary, defaults_file):
             f"<td>{html.escape(e['series'])}</td>"
             f"<td class='{status}'>{status}</td>"
             f"<td>{html.escape(e['coil'])}</td>"
-            f"<td>{'yes' if e['quad_coil_listed'] else 'no'}</td>"
+            f"<td>{'yes' if e['birdcage_coil_listed'] else 'no'}</td>"
             f"<td>{e['n_coils']}</td>"
             f"<td>{e.get('combine_type', '')}</td>"
             f"<td>{e.get('acq_dim', '')}</td>"
@@ -119,7 +119,7 @@ def series_table(summary, defaults_file):
             "</tr>"
         )
     return (
-        "<table><tr><th>Series</th><th>Status</th><th>Coil</th><th>Quad coil</th>"
+        "<table><tr><th>Series</th><th>Status</th><th>Coil</th><th>Birdcage coil</th>"
         "<th>Coils</th><th>combinetype</th><th>acqDim</th><th>Volume loops</th>"
         "<th>Warnings</th></tr>" + "".join(rows) + "</table>"
     )
@@ -177,9 +177,10 @@ def subject_report(summary_file, out_file, defaults_file):
     body = [
         "<div class='summary-box'>",
         f"<p><strong>Steps:</strong> {', '.join(summary['steps'])}</p>",
-        "<p><strong>Quad coils:</strong> "
-        + (", ".join(html.escape(c) for c in summary["quad_coils"]) or "none")
+        "<p><strong>Birdcage coils:</strong> "
+        + (", ".join(html.escape(c) for c in summary["birdcage_coils"]) or "none")
         + f" (from <code>{defaults_file}</code>)</p>",
+        f"<p><strong>beta_val:</strong> {summary.get('beta_val', 30)}</p>",
         "<p>Only series with status <em>combined</em> are written to "
         "the recon derivatives. Series without separate coils or double samples "
         "are not listed.</p>",
@@ -234,7 +235,7 @@ def aggregate_report(summary_files, report_files, out_file, defaults_file):
             "<ul>" + "".join(problems) + "</ul></div>"
         )
     else:
-        box = "<div class='ok-box'>No warnings: all coils were known quad coils "
+        box = "<div class='ok-box'>No warnings: all coils were known birdcage coils "
         box += "and everything was combined without issues.</div>"
     body = (
         box

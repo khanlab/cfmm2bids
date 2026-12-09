@@ -505,8 +505,9 @@ post_convert_fixes:
 # per-session results in stages.recon/bids-staging are temporary (deleted once
 # copied to the derivatives folder; use --notemp to keep them).
 # coil_combine: combines the coils of complex series with separate coils.
-#   Coils listed as quad coils are combined with combinetype=1, any other coil
-#   with combinetype=2. The list of quad coils ("quad_coils") and other recon
+#   Coils listed as birdcage coils are combined with combinetype=1, any other
+#   coil with combinetype=2. The list of birdcage coils ("birdcage_coils"), the
+#   Kaiser window beta for sensitivity estimation ("beta_val") and other recon
 #   defaults are in config/recon.yml; any option set here overrides them.
 # dsamp_combine: combines the double samples of complex series (same
 #   SourceSeriesNumber, ordered by DoubleSampleIndex) with combinetype=3. The

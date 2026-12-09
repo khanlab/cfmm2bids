@@ -57,7 +57,7 @@ def _make_test_workdir(tmp_path, config_filename):
     config_dst = workdir / "config" / config_filename
     config_dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy(config_src, config_dst)
-    # Recon defaults (e.g. quad coils) are read from config/recon.yml
+    # Recon defaults (e.g. birdcage coils) are read from config/recon.yml
     shutil.copy(repo_root / "config" / "recon.yml", workdir / "config" / "recon.yml")
 
     # Create pre-populated query results

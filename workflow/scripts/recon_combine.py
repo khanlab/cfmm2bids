@@ -149,7 +149,7 @@ def coil_combine(in_dir: Path, out_dir: Path, qc: dict) -> set:
     Returns the JSON sidecars of the series that were combined.
     """
     combined = set()
-    quad_coils = set(qc["quad_coils"])
+    birdcage_coils = set(qc["birdcage_coils"])
     real_jsons = sorted(
         p
         for p in in_dir.rglob("*_part-real_*.json")
@@ -170,7 +170,7 @@ def coil_combine(in_dir: Path, out_dir: Path, qc: dict) -> set:
         entry = {
             "series": name,
             "coil": coil,
-            "quad_coil_listed": coil in quad_coils,
+            "birdcage_coil_listed": coil in birdcage_coils,
             "n_coils": n_coils,
             "loops": order,
             "loop_sizes": sizes,
@@ -191,11 +191,11 @@ def coil_combine(in_dir: Path, out_dir: Path, qc: dict) -> set:
             logger.warning(f"{name}: skipped, {reason}")
             continue
 
-        combine_type = 1 if coil in quad_coils else 2
+        combine_type = 1 if coil in birdcage_coils else 2
         if combine_type == 1 and n_coils != 2:
             combine_type = 2
             entry["warnings"].append(
-                f"coil is listed as a quad coil but has {n_coils} channels; "
+                f"coil is listed as a birdcage coil but has {n_coils} channels; "
                 "combined with combinetype=2"
             )
         acq_dim = 2 if acq_type == "2D" else 3
@@ -213,7 +213,13 @@ def coil_combine(in_dir: Path, out_dir: Path, qc: dict) -> set:
                 imag_json.with_name(imag_json.name[: -len(".json")] + ".nii.gz"),
             )
             data, loops = to_combine_layout(data, order, sizes)
-            data = combine_coils(data, combine_type, acq_dim, qa_fig_name=str(fig))
+            data = combine_coils(
+                data,
+                combine_type,
+                acq_dim,
+                qa_fig_name=str(fig),
+                beta_val=qc["beta_val"],
+            )
             data = from_combine_layout(data, order, sizes, loops)
         except Exception as e:
             raise RuntimeError(f"{name}: coil combination failed") from e
@@ -223,7 +229,7 @@ def coil_combine(in_dir: Path, out_dir: Path, qc: dict) -> set:
             "VolumeLoopSizes": sizes[1:],
             "CoilCombination": {
                 "CombineType": combine_type,
-                "QuadCoil": combine_type == 1,
+                "BirdcageCoil": combine_type == 1,
                 "Prewhitened": True,
                 "NumberOfCoilsCombined": n_coils,
             },
@@ -483,7 +489,9 @@ def dsamp_combine(in_dir: Path, out_dir: Path, qc: dict) -> set:
             loop_order = ["DSAMP", *loop_order]
             loop_sizes = [len(members), *loop_sizes]
             data, loops = to_combine_layout(data, loop_order, loop_sizes)
-            data = combine_coils(data, 3, acq_dim, qa_fig_name=str(fig))
+            data = combine_coils(
+                data, 3, acq_dim, qa_fig_name=str(fig), beta_val=qc["beta_val"]
+            )
             data = from_combine_layout(data, loop_order, loop_sizes, loops)
             if len(ref_img.shape) == 3:
                 data = data[..., 0]
@@ -560,7 +568,8 @@ def main():
         "subject": snakemake.wildcards.subject,
         "session": snakemake.wildcards.session,
         "steps": [step.__name__ for step in steps],
-        "quad_coils": list(snakemake.params.quad_coils),
+        "birdcage_coils": list(snakemake.params.birdcage_coils),
+        "beta_val": snakemake.params.beta_val,
         "figs_dir": figs_dir,
         "series": [],
         "dsamp_series": [],

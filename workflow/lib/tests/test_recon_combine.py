@@ -16,7 +16,7 @@ SCRIPTS = Path(__file__).parent.parent.parent / "scripts"
 SHAPE = (24, 24, 12)
 # COIL outer, DIFFUSION inner (as written by the heudiconv hook)
 LOOPS = (["COIL", "CYCLE", "DIFFUSION"], [2, 2, 3])
-QUAD = "QUAD COIL"
+BIRDCAGE = "BIRDCAGE COIL"
 
 
 class _NS(types.SimpleNamespace):
@@ -32,7 +32,7 @@ def volume_scale(cyc, diff):
 def write_series(
     dwi_dir,
     name,
-    coil=QUAD,
+    coil=BIRDCAGE,
     n_coils=2,
     with_imag=True,
     seed=0,
@@ -49,7 +49,7 @@ def write_series(
     obj = np.zeros(SHAPE)
     obj[6:18, 6:18, 3:9] = 1.0
     obj = obj * np.exp(1j * ds_phase * np.linspace(-1, 1, SHAPE[0]))[:, None, None]
-    phase = np.exp(1j * np.array([0.0, 1.2])[:n_coils])  # quad coil: constant phase
+    phase = np.exp(1j * np.array([0.0, 1.2])[:n_coils])  # birdcage coil: constant phase
     vols = []
     for c in range(n_coils):
         for cyc in range(sizes[1]):
@@ -78,7 +78,7 @@ def write_series(
         Path(f"{base}.shp0").write_text("1 2 3\n")
 
 
-def run_recon(in_dir, out_root, quad_coils=(QUAD,), coil=True, dsamp=False):
+def run_recon(in_dir, out_root, birdcage_coils=(BIRDCAGE,), coil=True, dsamp=False):
     out = out_root / "bids-staging/sub-01/ses-1"
     qc = out_root / "qc/sub-01/ses-1"
     sm = types.SimpleNamespace(
@@ -88,7 +88,12 @@ def run_recon(in_dir, out_root, quad_coils=(QUAD,), coil=True, dsamp=False):
             qc_figs=str(qc / "figs"),
             qc_summary=str(qc / "sub-01_ses-1_recon.json"),
         ),
-        params=_NS(coil_combine=coil, dsamp_combine=dsamp, quad_coils=list(quad_coils)),
+        params=_NS(
+            coil_combine=coil,
+            dsamp_combine=dsamp,
+            birdcage_coils=list(birdcage_coils),
+            beta_val=30,
+        ),
         wildcards=_NS(subject="01", session="1"),
         log=[],
     )
@@ -144,11 +149,11 @@ def test_combines_coils_and_keeps_volume_order(session, tmp_path):
 
 
 def test_unknown_coil_uses_combinetype_2(session, tmp_path):
-    _, summary = run_recon(session, tmp_path / "out", quad_coils=[])
+    _, summary = run_recon(session, tmp_path / "out", birdcage_coils=[])
     [entry] = summary["series"]
     assert entry["status"] == "combined"
     assert entry["combine_type"] == 2
-    assert not entry["quad_coil_listed"]
+    assert not entry["birdcage_coil_listed"]
 
 
 def test_missing_imag_is_skipped(tmp_path):
