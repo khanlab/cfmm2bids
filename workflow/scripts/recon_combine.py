@@ -350,7 +350,7 @@ def dsamp_combine(in_dir: Path, out_dir: Path, qc: dict) -> set:
 
     The double samples of a series are the complex (part-real/part-imag) files
     with the same SourceSeriesNumber, ordered by DoubleSampleIndex (both written
-    by the metadata stage from the clean stage's private DICOM block). They are
+    by the metadata stage from the prepdicom stage's private DICOM block). They are
     stacked along a new last axis and combined with combine_coils, using
     combinetype=3 (sensitivities estimated from the data, no prewhitening).
     The result keeps the sidecar and other files of the first double sample,

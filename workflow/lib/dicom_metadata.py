@@ -10,7 +10,7 @@ For a Bruker enhanced series:
 
 - every sidecar: volume loop structure (VolumeLoopOrder, VolumeLoopSizes,
   and NumberOfCoils when the coils are separate volumes) and, for series
-  written by the clean stage, where they came from (SourceSeriesNumber,
+  written by the prepdicom stage, where they came from (SourceSeriesNumber,
   DoubleSampleIndex, CycleIndex)
 - *_dwi: .bval/.bvec, .bmat, and for dtiEpiFreeShapes .shapeperdir/.shp*/.freqs,
   repeated to one entry per volume when volumes hold more than the diffusion
@@ -158,7 +158,7 @@ def index_bruker_series(tar_files, splits: list | None = None) -> dict:
     DICOMs in tar_files. Folders (series) whose first file is not Bruker
     enhanced are skipped after reading that one header.
 
-    When a list is given as splits, one record per series split by the clean
+    When a list is given as splits, one record per series split by the prepdicom
     stage is appended to it: {"tar", "series_number", "component", and the
     split_info fields}.
     """
@@ -257,7 +257,7 @@ def complex_component(hdr) -> str:
 def check_double_samples(splits: list, entries: list) -> None:
     """
     Raise an error when only some of the double samples of a series were
-    converted. The clean stage splits each double sample into its own series;
+    converted. The prepdicom stage splits each double sample into its own series;
     when the heuristic gives them all the same file name, each one overwrites
     the previous one (heudiconv runs with --overwrite), and only the last
     is left.
@@ -301,7 +301,7 @@ def check_double_samples(splits: list, entries: list) -> None:
 
 
 def split_info(hdr, series_number: int) -> dict:
-    """Source series (and split indices) recorded by the clean stage."""
+    """Source series (and split indices) recorded by the prepdicom stage."""
     info = {"SourceSeriesNumber": series_number}
     try:
         block = hdr.private_block(SPLIT_PRIVATE_GROUP, SPLIT_PRIVATE_CREATOR)

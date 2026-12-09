@@ -23,7 +23,7 @@ from lib.tests.test_split_dicom import (
     ECHO,
     SLICE,
     make_enhanced_dicom,
-    run_clean_script,
+    run_prep_script,
 )
 
 DWI_METHOD = """##$PVM_DwEffBval=( 3 )
@@ -86,17 +86,17 @@ def test_parse_method_and_run_length_tokens():
 
 
 def test_split_complex_dwi(tmp_path):
-    """Clean stage split, then metadata matched by SeriesNumber, not file name."""
+    """Prepdicom stage split, then metadata matched by SeriesNumber, not file name."""
     dims = [(COMPLEX, 2), (COIL, 2), (DIFFUSION, 3), (DOUBLE, 2), (SLICE, 4)]
     download_dir = make_tar(tmp_path, {250002: (dims, DWI_METHOD)})
-    clean_dir = tmp_path / "clean"
-    run_clean_script(download_dir, clean_dir)
+    prepdicom_dir = tmp_path / "prepdicom"
+    run_prep_script(download_dir, prepdicom_dir)
 
     session = tmp_path / "bids"
     # ds1/ds2 real are the 3rd/4th split files; coils x diffusion = 6 volumes
     make_sidecar(session, "sub-1_acq-anything1_dwi", 25000203, n_vols=6)
     prefix = make_sidecar(session, "sub-1_acq-anything2_dwi", 25000204, n_vols=6)
-    entries = add_session_metadata(session, [clean_dir / "study.tar"])
+    entries = add_session_metadata(session, [prepdicom_dir / "study.tar"])
 
     assert all(e["status"] == "updated" and not e["warnings"] for e in entries)
     sidecar = json.loads(prefix.with_suffix(".json").read_text())
@@ -121,8 +121,8 @@ def test_overwritten_double_sample_is_an_error(tmp_path):
     """Same file name for both double samples: only the last one is left."""
     dims = [(COMPLEX, 2), (COIL, 2), (DIFFUSION, 3), (DOUBLE, 2), (SLICE, 4)]
     download_dir = make_tar(tmp_path, {250002: (dims, DWI_METHOD)})
-    clean_dir = tmp_path / "clean"
-    run_clean_script(download_dir, clean_dir)
+    prepdicom_dir = tmp_path / "prepdicom"
+    run_prep_script(download_dir, prepdicom_dir)
 
     session = tmp_path / "bids"
     # Both parts converted, but only ds2 of the real part
@@ -132,7 +132,7 @@ def test_overwritten_double_sample_is_an_error(tmp_path):
     with pytest.raises(
         ValueError, match=r"(?s)series 250002 \(REAL.*\[1, 2\].*\[2\].*\{item\}"
     ):
-        add_session_metadata(session, [clean_dir / "study.tar"])
+        add_session_metadata(session, [prepdicom_dir / "study.tar"])
 
 
 def test_megre_echo_times(tmp_path):

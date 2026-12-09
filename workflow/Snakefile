@@ -24,15 +24,21 @@ stages = config.get("stages", {})
 stage_query = Path(stages.get("query", "results/0_query"))
 stage_filter = Path(stages.get("filter", "results/1_filter"))
 stage_download = Path(stages.get("download", "results/2_download"))
-stage_clean = Path(stages.get("clean", "results/2b_clean"))
+stage_prepdicom = Path(stages.get("prepdicom", "results/2b_prepdicom"))
 stage_convert = Path(stages.get("convert", "results/3_convert"))
 stage_metadata = Path(stages.get("metadata", "results/3b_metadata"))
 stage_fix = Path(stages.get("fix", "results/4_fix"))
 stage_recon = Path(stages.get("recon", "results/4b_recon"))
 stage_gradcorr = Path(stages.get("gradcorr", "results/5_gradcorr"))
 
-# Optional DICOM cleaning stage (between download and convert)
-clean_dicom = config.get("clean_dicom", False)
+# Optional DICOM preparation stage (between download and convert)
+prep_dicom = config.get("prep_dicom", False)
+# Renamed from clean_dicom / stages.clean: stop rather than silently skip it
+if "clean_dicom" in config or "clean" in stages:
+    raise ValueError(
+        "the clean stage was renamed: use prep_dicom instead of clean_dicom, "
+        "and stages.prepdicom instead of stages.clean"
+    )
 
 # Optional metadata stage (between convert and fix): DICOM header information
 # that dcm2niix does not write (e.g. Bruker bval/bvec, coils, echo times).
@@ -60,11 +66,11 @@ with open(RECON_DEFAULTS_FILE) as f:
 coil_combine = recon_config.get("coil_combine", False)
 dsamp_combine = recon_config.get("dsamp_combine", False)
 use_recon = coil_combine or dsamp_combine
-if use_recon and not clean_dicom:
-    # recon relies on the clean stage splitting complex data, so that every
+if use_recon and not prep_dicom:
+    # recon relies on the prepdicom stage splitting complex data, so that every
     # complex series has coils as the outer volume loop
     raise ValueError(
-        "recon (coil_combine / dsamp_combine) requires clean_dicom: true"
+        "recon (coil_combine / dsamp_combine) requires prep_dicom: true"
     )
 if use_recon and not extract_metadata:
     # recon relies on the coil / volume loop fields of the metadata stage
@@ -242,6 +248,20 @@ rule download:
         ),
 
 
+rule prepdicom:
+    input:
+        expand(
+            (
+                stage_prepdicom / "dicoms/sub-{subject}/ses-{session}"
+                if prep_dicom
+                else stage_download / "dicoms/sub-{subject}/ses-{session}"
+            ),
+            zip,
+            subject=subjects,
+            session=sessions,
+        ),
+
+
 rule convert:
     input:
         validator_json=stage_convert / "qc/bids_validator.json",
@@ -351,25 +371,25 @@ rule link_to_tar:
 def get_dicom_dirs(wildcards):
     """
     DICOM inputs of the stages that read the downloaded tar files (heudiconv,
-    metadata). With clean_dicom: true, the clean-stage folder is added: its tar
+    metadata). With prep_dicom: true, the prepdicom-stage folder is added: its tar
     files replace the downloaded ones of the same name (lib.utils.find_tar_files).
-    With clean_dicom: false the clean stage is not part of the workflow.
+    With prep_dicom: false the prepdicom stage is not part of the workflow.
     """
     dirs = {
         "dicoms_dir": str(stage_download / "dicoms/sub-{subject}/ses-{session}").format(
             **wildcards
         )
     }
-    if clean_dicom:
-        dirs["clean_dir"] = str(
-            stage_clean / "dicoms/sub-{subject}/ses-{session}"
+    if prep_dicom:
+        dirs["prepdicom_dir"] = str(
+            stage_prepdicom / "dicoms/sub-{subject}/ses-{session}"
         ).format(**wildcards)
     return dirs
 
 
-rule clean_dicoms:
+rule prep_dicoms:
     """
-    Split complex series in the DICOM tar files (only when clean_dicom: true).
+    Split complex series in the DICOM tar files (only when prep_dicom: true).
 
     Complex series are split by complex component and double sample (and cycle,
     if still > 65535 frames), with coil as the outer volume loop, and a new tar
@@ -380,15 +400,15 @@ rule clean_dicoms:
     input:
         dicoms_dir=rules.link_to_tar.output.dicoms_dir,
     output:
-        dicoms_dir=directory(stage_clean / "dicoms/sub-{subject}/ses-{session}"),
+        dicoms_dir=directory(stage_prepdicom / "dicoms/sub-{subject}/ses-{session}"),
     log:
-        "logs/clean/sub-{subject}_ses-{session}.log",
+        "logs/prepdicom/sub-{subject}_ses-{session}.log",
     threads: 1
     resources:
         mem_mb=32000,
         runtime=240,
     script:
-        "scripts/clean_dicoms.py"
+        "scripts/prep_dicoms.py"
 
 
 rule heudiconv:
@@ -593,7 +613,7 @@ rule extract_metadata:
     plus side files (e.g. .bval/.bvec/.bmat), see lib/dicom_metadata.py.
     Sidecars are matched to their DICOM series by SeriesNumber, so this does not
     depend on the heuristic's file names. The DICOMs are those heudiconv
-    converted (clean-stage tar files when there are any).
+    converted (prepdicom-stage tar files when there are any).
     Only used when extract_metadata is true.
     """
     input:

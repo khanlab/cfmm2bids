@@ -12,7 +12,7 @@ stages:
   query: ./0_query
   filter: ./1_filter
   download: ./2_download
-  clean: ./2b_clean
+  prepdicom: ./2b_prepdicom
   convert: ./3_convert
   metadata: ./3b_metadata
   fix: ./4_fix
@@ -64,9 +64,9 @@ cfmm2tar_download_options: "--skip-derived"
 merge_duplicate_studies: false
 download_cache: ./download_cache
 
-# ── Clean ─────────────────────────────────────────────────────────────────────
+# ── Prep DICOM ────────────────────────────────────────────────────────────────
 # complex Bruker MEGRE: split into real / imaginary series
-clean_dicom: true
+prep_dicom: true
 
 # ── Metadata ──────────────────────────────────────────────────────────────────
 # Bruker DICOM metadata (bval/bvec, .bmat, echo times, MP2RAGE fields, coils)

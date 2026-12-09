@@ -116,7 +116,7 @@ def infotodict(seqinfo):
         # ── MEGRE QSM 9-Echo ─────────────────────────────────────────────────
         elif fnmatch.fnmatch(desc, "Gre3D_QSM_9Echo_ISO100_1A*"):
             # complex data is split into real and imaginary series by the
-            # clean stage (clean_dicom: true); if two complex series are
+            # prepdicom stage (prep_dicom: true); if two complex series are
             # available, they are two reconstructions, not a second run
             if "REAL" in str(s.image_type):
                 info[megre_qsm_real].append(s.series_id)

@@ -1,7 +1,7 @@
 """
-Snakemake script for the clean stage (between download and convert).
+Snakemake script for the prepdicom stage (between download and convert).
 
-Only runs when clean_dicom is true. For each downloaded tar file, every series
+Only runs when prep_dicom is true. For each downloaded tar file, every series
 is checked (header only). If any series is complex and so is split (see
 lib.split_dicom.needs_split), a new tar of the same name is written where those
 series are replaced by their split files. Tar files with nothing to split are
@@ -81,7 +81,7 @@ def get_sources(tar_file, tf, members, work_dir, uncompressed):
     return sources
 
 
-def write_clean_tar(tar_file: Path, out_tar: Path, to_split: dict, work_dir: Path):
+def write_prep_tar(tar_file: Path, out_tar: Path, to_split: dict, work_dir: Path):
     """Write out_tar: a copy of tar_file with the series in to_split replaced."""
     uncompressed = is_uncompressed_tar(tar_file)
 
@@ -120,7 +120,7 @@ def write_clean_tar(tar_file: Path, out_tar: Path, to_split: dict, work_dir: Pat
             tout.addfile(member, fileobj)
 
 
-def clean_tar_file(tar_file: Path, output_dir: Path) -> None:
+def prep_tar_file(tar_file: Path, output_dir: Path) -> None:
     logger.info(f"Checking {tar_file}")
     to_split = find_series_to_split(tar_file)
     if not to_split:
@@ -129,7 +129,7 @@ def clean_tar_file(tar_file: Path, output_dir: Path) -> None:
 
     work_dir = output_dir / f".work_{tar_file.name}"
     try:
-        write_clean_tar(tar_file, output_dir / tar_file.name, to_split, work_dir)
+        write_prep_tar(tar_file, output_dir / tar_file.name, to_split, work_dir)
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
@@ -144,7 +144,7 @@ def main():
         raise FileNotFoundError(f"No tar files found in {input_dir}")
 
     for tar_file in tar_files:
-        clean_tar_file(tar_file, output_dir)
+        prep_tar_file(tar_file, output_dir)
 
 
 main()

@@ -41,10 +41,10 @@ def main():
             logger.info(f"Using temp directory: {tmpdirname}")
 
             # Check if this is a multi-study case
-            # Clean-stage tar files (when clean_dicom is true) replace the
+            # Prepdicom-stage tar files (when prep_dicom is true) replace the
             # downloaded ones of the same name
-            clean_dir = snakemake.input.get("clean_dir")
-            clean_dir = Path(clean_dir) if clean_dir else None
+            prepdicom_dir = snakemake.input.get("prepdicom_dir")
+            prepdicom_dir = Path(prepdicom_dir) if prepdicom_dir else None
             if is_multi_study_case(Path(snakemake.input.dicoms_dir)):
                 process_multi_study_heudiconv(
                     dicoms_dir=Path(snakemake.input.dicoms_dir),
@@ -56,7 +56,7 @@ def main():
                     output_bids_dir=Path(snakemake.output.bids_subj_dir),
                     output_info_dir=snakemake.params.out_info_dir,
                     temp_dir=tmpdirname,
-                    clean_dir=clean_dir,
+                    prepdicom_dir=prepdicom_dir,
                 )
             else:
                 process_single_study_heudiconv(
@@ -69,7 +69,7 @@ def main():
                     output_bids_dir=Path(snakemake.output.bids_subj_dir),
                     output_info_dir=snakemake.params.out_info_dir,
                     temp_dir=tmpdirname,
-                    clean_dir=clean_dir,
+                    prepdicom_dir=prepdicom_dir,
                 )
     except Exception as e:
         logger.error(f"Error during heudiconv processing: {e}")

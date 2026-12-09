@@ -114,9 +114,9 @@ def infotodict(seqinfo):
         elif "Diff3D_4Shapes_150iso" in s.series_description:
             # look for real or imaginary in image_type for complex data
             # test b0 or RPE has dim3 = 660. actual = 47520. give some buffer incase of test with a few
-            # note: using REAL or IMAGINARY is only needed if clean_dicom: true.
+            # note: using REAL or IMAGINARY is only needed if prep_dicom: true.
             #   If false, there is only one file and dcm2niix splits that into real/imag.
-            #   Recommended to use clean_dicom: true whenever complex bruker data is desired
+            #   Recommended to use prep_dicom: true whenever complex bruker data is desired
             if s.dim3 > 2000:
                 if "REAL" in str(s.image_type):
                     info[dwi_multidwienc_real].append(s.series_id)
@@ -130,10 +130,10 @@ def infotodict(seqinfo):
 
         # ── MEGRE ─────────────────────────────────────────────────
         elif "Gre3D_FA35_100iso" in s.series_description:
-            # complex data is split into real and imaginary series by the clean stage
-            # note: using REAL or IMAGINARY is only needed if clean_dicom: true.
+            # complex data is split into real and imaginary series by the prepdicom stage
+            # note: using REAL or IMAGINARY is only needed if prep_dicom: true.
             #   If false, there is only one file and dcm2niix splits that into real/imag.
-            #   Recommended to use clean_dicom: true whenever complex bruker data is desired
+            #   Recommended to use prep_dicom: true whenever complex bruker data is desired
             if "REAL" in str(s.image_type):
                 info[megre_FA35_real].append(s.series_id)
             elif "IMAGINARY" in str(s.image_type):

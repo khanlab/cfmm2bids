@@ -14,7 +14,7 @@ A Snakemake workflow for converting CFMM DICOM data to BIDS format using heudico
 
 ## Workflow Stages
 
-The workflow is organized into 5 main processing stages (query, filter, download, convert, fix), the optional clean, metadata, recon and gradcorrect stages, and a final copy stage. Stages are numbered like their folders in `results/` (e.g. `4b_recon`); a `b` stage is optional and runs after the stage with the same number:
+The workflow is organized into 5 main processing stages (query, filter, download, convert, fix), the optional prepdicom, metadata, recon and gradcorrect stages, and a final copy stage. Stages are numbered like their folders in `results/` (e.g. `4b_recon`); a `b` stage is optional and runs after the stage with the same number:
 
 **Note on BIDS staging:** The convert and fix stages use a two-step assembly process:
 1. Individual subject/session data is first written to `bids-staging/sub-*/ses-*/` directories
@@ -54,18 +54,19 @@ Output:
 - `download_cache/{StudyInstanceUID}/` - Cached tar archives indexed by UID
 - `dicoms/sub-*/ses-*/` - Subject/session directories with symlinks to cached tar files
 
-### 2b. Clean Stage (`results/2b_clean`) (optional)
-Splits complex series in the DICOM tar files before conversion. This is controlled by `clean_dicom` in the config (default: `false`):
+### 2b. Prepdicom Stage (`results/2b_prepdicom`) (optional)
+Splits complex series in the DICOM tar files before conversion. This is controlled by `prep_dicom` in the config (default: `false`):
 
-- `clean_dicom: true`: every series in the downloaded tar is checked (header only), and every complex (real/imaginary) Bruker series is split. This gives all complex data (DWI, MEGRE, ...) the same layout, and fixes series that dcm2niix (called by heudiconv) cannot convert:
+- `prep_dicom: true`: every series in the downloaded tar is checked (header only), and every complex (real/imaginary) Bruker series is split. This gives all complex data (DWI, MEGRE, ...) the same layout, and fixes series that dcm2niix (called by heudiconv) cannot convert:
   - series with double samples (dcm2niix fails with "No valid DICOM images were found")
   - series with more than 65535 frames in total, i.e. slices × all higher dimensions, across all files of the series (dcm2niix fails with "Too many slices to track dimensions")
   - series with a CYCLE dimension (Bruker stores the cycle number in `TemporalPositionIndex`, which dcm2niix takes as the number of volumes, so coils and diffusion directions end up stacked in the slice dimension)
 
-  Each complex series is split into one series per complex component and double sample, keeping coils together. If a file would still have more than 65535 frames, it is also split by cycle; if that is still not enough, the stage fails with an error. In each split file the volumes are ordered with coil as the outer loop, then cycle, then echo (or any other dimension), then diffusion as the inner loop, and `TemporalPositionIndex` is set to the volume number so dcm2niix gets the volume count right. A new tar of the same name is written to `dicoms/sub-*/ses-*/` with the split files in place of the originals. Tar files with nothing to split are not written: the convert and metadata stages use the clean-stage tar file when there is one, and the downloaded one otherwise. Each split file records its original series number and its double sample (and cycle) index in a private DICOM block (group 0011, creator `cfmm2bids split_dicom`), which the metadata stage writes to the sidecars. The splitting code is in `workflow/lib/split_dicom.py`, which can also be run on its own: `python workflow/lib/split_dicom.py <input_dir> <output_dir>`.
-- `clean_dicom: false`: the clean stage is not run, and later stages read the download-stage tar files directly
+  Each complex series is split into one series per complex component and double sample, keeping coils together. If a file would still have more than 65535 frames, it is also split by cycle; if that is still not enough, the stage fails with an error. In each split file the volumes are ordered with coil as the outer loop, then cycle, then echo (or any other dimension), then diffusion as the inner loop, and `TemporalPositionIndex` is set to the volume number so dcm2niix gets the volume count right. A new tar of the same name is written to `dicoms/sub-*/ses-*/` with the split files in place of the originals. Tar files with nothing to split are not written: the convert and metadata stages use the prepdicom-stage tar file when there is one, and the downloaded one otherwise. Each split file records its original series number and its double sample (and cycle) index in a private DICOM block (group 0011, creator `cfmm2bids split_dicom`), which the metadata stage writes to the sidecars. The splitting code is in `workflow/lib/split_dicom.py`, which can also be run on its own: `python workflow/lib/split_dicom.py <input_dir> <output_dir>`.
+- `prep_dicom: false`: the prepdicom stage is not run, and later stages read the download-stage tar files directly
 
-The clean-stage tar files are kept (they are not temporary), so later stages can read them again without re-splitting.
+Outputs:
+- `dicoms/sub-*/ses-*/` - Tar files with complex series split, with the same names as the downloaded ones. Only tar files that had something to split are written; for the others, the later stages read the downloaded tar file.
 
 ### 3. Convert Stage (`results/3_convert`)
 Converts DICOMs to BIDS format using heudiconv and generates QC reports. Features include:
@@ -86,13 +87,13 @@ Outputs:
 - `qc/aggregate_report.html` - Aggregate QC report for all sessions
 
 ### 3b. Metadata Stage (`results/3b_metadata`) (optional)
-Adds DICOM header information that dcm2niix does not write. This is controlled by `extract_metadata` in the config (default: `false`; when false, the fix stage reads the convert output directly). Each sidecar is matched to its DICOM series by the `SeriesNumber` dcm2niix writes in it, so this does not depend on the heuristic's file names, and works with or without the clean stage (it reads the same tar files heudiconv converted). Currently only Bruker enhanced DICOMs are handled; sidecars from other DICOMs are left unchanged:
-- all series: `VolumeLoopOrder` and `VolumeLoopSizes` (the loops that make up the 4th dimension, outer to inner), `NumberOfCoils` when the coils are stored as separate volumes (it is left out when the file holds no separate coil images, e.g. coils already combined by the scanner), plus `SourceSeriesNumber`, and `DoubleSampleIndex` / `CycleIndex` for series split by the clean stage
+Adds DICOM header information that dcm2niix does not write. This is controlled by `extract_metadata` in the config (default: `false`; when false, the fix stage reads the convert output directly). Each sidecar is matched to its DICOM series by the `SeriesNumber` dcm2niix writes in it, so this does not depend on the heuristic's file names, and works with or without the prepdicom stage (it reads the same tar files heudiconv converted). Currently only Bruker enhanced DICOMs are handled; sidecars from other DICOMs are left unchanged:
+- all series: `VolumeLoopOrder` and `VolumeLoopSizes` (the loops that make up the 4th dimension, outer to inner), `NumberOfCoils` when the coils are stored as separate volumes (it is left out when the file holds no separate coil images, e.g. coils already combined by the scanner), plus `SourceSeriesNumber`, and `DoubleSampleIndex` / `CycleIndex` for series split by the prepdicom stage
 - `*_dwi`: `.bval`/`.bvec` (from the b-matrices, with b0 volumes added), `.bmat`, and for dtiEpiFreeShapes `.shapeperdir`, `.shp*` and `.freqs`; repeated to one entry per volume when the volumes hold more than the diffusion directions (e.g. coils)
 - data with echoes stacked in the volumes (e.g. MEGRE): `EchoTimes`, `NumberOfEchoes`
 - `*_inv-<n>_*_MP2RAGE`: the BIDS MP2RAGE fields of inversion n; `*_MP2RAGE` without `inv` (both inversions in one 4D file): the same fields, with `InversionTime` and `FlipAngle` listing one value per inversion, for the `split_volumes` fix to split
 
-The non-BIDS side files are added to `.bidsignore` automatically. The stage fails when only some of the double samples of a series were converted: the clean stage splits each double sample into its own series, and when the heuristic gives them the same file name, each one overwrites the previous one. Include `{item}` in the template of such keys so each double sample gets its own file, as the run entity (e.g. `_dir-PA_run-{item:01d}_part-real_dwi`) or at the end of the acq label (e.g. `acq-dtiDS{item:01d}`); the recon stage removes it again when combining the double samples. The code is in `workflow/lib/dicom_metadata.py`. Files that need splitting (e.g. MT off/on or MP2RAGE inversions in one 4D file) are split in the fix stage with `split_volumes`, after this stage has described the whole series. Complex Bruker data needs `clean_dicom: true`, so that the real and imaginary parts are separate series the heuristic can name (`part-real` / `part-imag`).
+The non-BIDS side files are added to `.bidsignore` automatically. The stage fails when only some of the double samples of a series were converted: the prepdicom stage splits each double sample into its own series, and when the heuristic gives them the same file name, each one overwrites the previous one. Include `{item}` in the template of such keys so each double sample gets its own file, as the run entity (e.g. `_dir-PA_run-{item:01d}_part-real_dwi`) or at the end of the acq label (e.g. `acq-dtiDS{item:01d}`); the recon stage removes it again when combining the double samples. The code is in `workflow/lib/dicom_metadata.py`. Files that need splitting (e.g. MT off/on or MP2RAGE inversions in one 4D file) are split in the fix stage with `split_volumes`, after this stage has described the whole series. Complex Bruker data needs `prep_dicom: true`, so that the real and imaginary parts are separate series the heuristic can name (`part-real` / `part-imag`).
 
 Outputs:
 - `bids-staging/sub-*/ses-*/` - Converted data with the added metadata (NIfTI files are hard-linked to the convert stage when possible)
@@ -123,7 +124,7 @@ recon:
   dsamp_combine: true   # default: false
 ```
 
-The recon stage requires `clean_dicom: true` and `extract_metadata: true` (the workflow stops with an error otherwise), so that all complex data have coils as the outer volume loop, and the sidecars describe the volume loops. It runs per subject/session on the uncorrected fix-stage data. When gradcorrect is enabled, it is then applied to the recon results (written to `results/5_gradcorr/recon/bids-staging/`), and those are what go to the derivatives dataset. Coil combination always runs before double-sample combination; when both are enabled, only the final result (after both) is kept. The recon code is in `workflow/scripts/recon_combine.py`.
+The recon stage requires `prep_dicom: true` and `extract_metadata: true` (the workflow stops with an error otherwise), so that all complex data have coils as the outer volume loop, and the sidecars describe the volume loops. It runs per subject/session on the uncorrected fix-stage data. When gradcorrect is enabled, it is then applied to the recon results (written to `results/5_gradcorr/recon/bids-staging/`), and those are what go to the derivatives dataset. Coil combination always runs before double-sample combination; when both are enabled, only the final result (after both) is kept. The recon code is in `workflow/scripts/recon_combine.py`.
 
 Only reconned series are written: anything in the derivatives dataset has been reconned, and sessions with nothing to recon are left out. For other data, use the main BIDS dataset.
 
@@ -131,7 +132,7 @@ Defaults for the recon options are in `config/recon.yml`; any option under `reco
 
 **Coil combination** (`coil_combine`) uses `workflow/lib/rcvr_coil_combine.py`. A series is combined when its JSON sidecar shows separate coils, with coil as the outer volume loop (`NumberOfCoils`, `VolumeLoopOrder` and `VolumeLoopSizes`, written by the metadata stage), and both its `part-real` and `part-imag` files exist. Coils named in `quad_coils` in `config/recon.yml` (matched against `CoilString` in the sidecar) are combined as quad coils (combinetype 1); any other coil has its receiver sensitivities estimated from the data (combinetype 2). 2D or 3D processing comes from `MRAcquisitionType`. The combined data are written as float32 `part-real`/`part-imag` files, normalized to the noise standard deviation by prewhitening. The sidecar records the combination (`CoilCombination`, with `NumberOfCoilsCombined`) and loses `NumberOfCoils`, and per-volume DWI files (`.bval`, `.bvec`, `.bmat`, `.shapeperdir`, `.freqs`) are trimmed to one coil's worth of volumes.
 
-**Double-sample combination** (`dsamp_combine`) combines the double samples of a series, using `combine_coils` in `workflow/lib/rcvr_coil_combine.py` with combinetype 3 (the double samples are treated like coils: their sensitivities are estimated from the data, without prewhitening). The double samples of a series are the `part-real`/`part-imag` files in the same folder with the same `SourceSeriesNumber`, ordered by `DoubleSampleIndex`; both fields are written by the metadata stage from the clean stage's private DICOM block, so file names do not matter. The coils must already be combined (no `NumberOfCoils` above 1 in the sidecar), so a series with separate coils needs `coil_combine: true` as well. The result keeps the first double sample's sidecar and per-volume DWI files, and its name, without what tells the double samples apart: the `run` entity (`dir-PA_run-1` / `dir-PA_run-2` become `dir-PA`) and/or a trailing `DS<n>` in the `acq` label (`acq-dtiDS1` becomes `acq-dti`; `acq-DS1` is dropped entirely). True runs (separate DICOM series, told apart by `SourceSeriesNumber`) that would then get the same name are numbered `run-1`, `run-2`, ... in order of `AcquisitionTime`, in their BIDS position. So with `run-{item:01d}` in the heuristic, two true runs of two double samples (`run-1` to `run-4`) give `run-1` and `run-2`. If the names differ in any other way, the first double sample's name is kept, with a warning in the QC report; a warning is also given when the double samples of a series have different `AcquisitionTime`. The sidecar loses `DoubleSampleIndex` and records the combination in `DoubleSampleCombination` (`CombineType`, `NumberOfSamplesCombined`, and the `SeriesNumbers` of the double samples). Series with separate coils, or double samples with different volume loops, are skipped and reported in the QC; when coil combination also ran, those series are kept coil-combined only. A series with only one double sample makes the job fail (see the metadata stage).
+**Double-sample combination** (`dsamp_combine`) combines the double samples of a series, using `combine_coils` in `workflow/lib/rcvr_coil_combine.py` with combinetype 3 (the double samples are treated like coils: their sensitivities are estimated from the data, without prewhitening). The double samples of a series are the `part-real`/`part-imag` files in the same folder with the same `SourceSeriesNumber`, ordered by `DoubleSampleIndex`; both fields are written by the metadata stage from the prepdicom stage's private DICOM block, so file names do not matter. The coils must already be combined (no `NumberOfCoils` above 1 in the sidecar), so a series with separate coils needs `coil_combine: true` as well. The result keeps the first double sample's sidecar and per-volume DWI files, and its name, without what tells the double samples apart: the `run` entity (`dir-PA_run-1` / `dir-PA_run-2` become `dir-PA`) and/or a trailing `DS<n>` in the `acq` label (`acq-dtiDS1` becomes `acq-dti`; `acq-DS1` is dropped entirely). True runs (separate DICOM series, told apart by `SourceSeriesNumber`) that would then get the same name are numbered `run-1`, `run-2`, ... in order of `AcquisitionTime`, in their BIDS position. So with `run-{item:01d}` in the heuristic, two true runs of two double samples (`run-1` to `run-4`) give `run-1` and `run-2`. If the names differ in any other way, the first double sample's name is kept, with a warning in the QC report; a warning is also given when the double samples of a series have different `AcquisitionTime`. The sidecar loses `DoubleSampleIndex` and records the combination in `DoubleSampleCombination` (`CombineType`, `NumberOfSamplesCombined`, and the `SeriesNumbers` of the double samples). Series with separate coils, or double samples with different volume loops, are skipped and reported in the QC; when coil combination also ran, those series are kept coil-combined only. A series with only one double sample makes the job fail (see the metadata stage).
 
 Outputs:
 - `bids-staging/sub-*/ses-*/` - Recon results per subject/session (intermediate)
@@ -448,7 +449,7 @@ external files via `@register_fix(..., inputs=resolver)`, where
 ### Other Options
 - `final_bids_dir`: Final output directory (default: `bids`)
 - `stages`: Customize intermediate stage directories
-- `clean_dicom`: Clean DICOMs before conversion (default: `false`); see the Clean Stage section
+- `prep_dicom`: Prepare DICOMs before conversion (default: `false`); see the Prepdicom Stage section
 - `extract_metadata`: Add DICOM metadata to the sidecars after conversion (default: `false`); see the Metadata Stage section
 
 ## Usage
@@ -541,7 +542,7 @@ results/
 ├── 2_download/
 │   └── dicoms/
 │       └── sub-*/ses-*/                         # Downloaded DICOM tar files
-├── 2b_clean/                                    # Only with clean_dicom: true
+├── 2b_prepdicom/                                # Only with prep_dicom: true
 │   └── dicoms/
 │       └── sub-*/ses-*/                         # Tar files with complex series split
 ├── 3_convert/
@@ -622,6 +623,7 @@ The workflow provides several target rules for running specific stages:
 - `all` (default): Run all stages from query to final BIDS output
 - `head`: Process only the first subject (useful for testing)
 - `download`: Run only query, filter, and download stages
+- `prepdicom`: Run through the prepdicom stage (query, filter, download, and the DICOM splitting when `prep_dicom` is enabled; otherwise the same as `download`)
 - `convert`: Run through convert stage (includes download, conversion, and QC)
 - `metadata`: Run through the metadata stage (when `extract_metadata` is enabled)
 - `fix`: Run through fix stage (includes all above plus post-conversion fixes)

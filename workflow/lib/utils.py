@@ -60,18 +60,18 @@ def setup_logger(log_file=None):
     return logger
 
 
-def find_tar_files(dicoms_dir, clean_dir=None) -> list[Path]:
+def find_tar_files(dicoms_dir, prepdicom_dir=None) -> list[Path]:
     """
     The DICOM tar files of a session: those in dicoms_dir (download stage),
-    each replaced by the tar of the same name in clean_dir when the clean stage
+    each replaced by the tar of the same name in prepdicom_dir when the prepdicom stage
     wrote one (it only writes tar files it changed).
     """
     dicoms_dir = Path(dicoms_dir)
     tar_files = sorted(dicoms_dir.glob("*.tar")) or sorted(dicoms_dir.glob("*.tar.gz"))
-    if clean_dir is None:
+    if prepdicom_dir is None:
         return tar_files
     return [
-        Path(clean_dir) / t.name if (Path(clean_dir) / t.name).exists() else t
+        Path(prepdicom_dir) / t.name if (Path(prepdicom_dir) / t.name).exists() else t
         for t in tar_files
     ]
 

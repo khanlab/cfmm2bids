@@ -5,7 +5,7 @@ Copies the converted session (NIfTI files are hard-linked when possible, since
 they are not changed), then adds DICOM header information that dcm2niix does
 not write to the sidecars, plus side files such as .bval/.bvec/.bmat
 (see lib.dicom_metadata). The DICOMs are the tar files heudiconv converted:
-the clean-stage tar when there is one, otherwise the downloaded tar.
+the prepdicom-stage tar when there is one, otherwise the downloaded tar.
 
 Writes a QC summary (one entry per sidecar) for the aggregate report.
 """
@@ -40,8 +40,8 @@ def copy_or_link(src, dst):
 def main():
     src = Path(snakemake.input.bids_subj_dir)
     dst = Path(snakemake.output.bids_subj_dir)
-    clean_dir = snakemake.input.get("clean_dir")
-    tar_files = utils.find_tar_files(snakemake.input.dicoms_dir, clean_dir)
+    prepdicom_dir = snakemake.input.get("prepdicom_dir")
+    tar_files = utils.find_tar_files(snakemake.input.dicoms_dir, prepdicom_dir)
     if not tar_files:
         raise FileNotFoundError(f"No tar files found in {snakemake.input.dicoms_dir}")
 

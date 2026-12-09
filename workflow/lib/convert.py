@@ -220,7 +220,7 @@ def process_single_study_heudiconv(
     output_bids_dir: Path,
     output_info_dir: Path,
     temp_dir: Path,
-    clean_dir: Path | None = None,
+    prepdicom_dir: Path | None = None,
 ) -> None:
     """
     Process a single tar file with heudiconv.
@@ -235,14 +235,14 @@ def process_single_study_heudiconv(
         output_bids_dir: Output BIDS directory
         output_info_dir: Output directory for info files
         temp_dir: Temporary directory for processing
-        clean_dir: Clean-stage output; its tar files replace those of the
+        prepdicom_dir: Prepdicom-stage output; its tar files replace those of the
             same name in dicoms_dir
     """
     logger.info("Single-study processing")
     logger.info("Running heudiconv on single tar file\n")
 
     # Find tar file
-    tar_files = find_tar_files(dicoms_dir, clean_dir)
+    tar_files = find_tar_files(dicoms_dir, prepdicom_dir)
 
     if not tar_files:
         raise FileNotFoundError(f"No tar files found in {dicoms_dir}")
@@ -300,7 +300,7 @@ def process_multi_study_heudiconv(
     output_bids_dir: Path,
     output_info_dir: Path,
     temp_dir: Path,
-    clean_dir: Path | None = None,
+    prepdicom_dir: Path | None = None,
 ) -> None:
     """
     Process multiple tar files with heudiconv and merge outputs.
@@ -315,14 +315,14 @@ def process_multi_study_heudiconv(
         output_bids_dir: Output BIDS directory
         output_info_dir: Output directory for info files
         temp_dir: Temporary directory for processing
-        clean_dir: Clean-stage output; its tar files replace those of the
+        prepdicom_dir: Prepdicom-stage output; its tar files replace those of the
             same name in dicoms_dir
     """
     logger.info("Multi-study processing detected")
     logger.info("Running multi-study heudiconv processing\n")
 
     # Find tar files
-    tar_files = find_tar_files(dicoms_dir, clean_dir)
+    tar_files = find_tar_files(dicoms_dir, prepdicom_dir)
 
     if not tar_files:
         raise FileNotFoundError(f"No tar files found in {dicoms_dir}")

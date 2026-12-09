@@ -1,4 +1,4 @@
-"""Tests for lib.split_dicom and the clean_dicoms script, using synthetic DICOMs."""
+"""Tests for lib.split_dicom and the prep_dicoms script, using synthetic DICOMs."""
 
 import itertools
 import runpy
@@ -327,14 +327,14 @@ class TestSplit:
         assert list((tmp_path / "out").iterdir()) == []
 
 
-def run_clean_script(in_dir, out_dir):
+def run_prep_script(in_dir, out_dir):
     snakemake = SimpleNamespace(
         input=SimpleNamespace(dicoms_dir=str(in_dir)),
         output=SimpleNamespace(dicoms_dir=str(out_dir)),
         log=[],
     )
     runpy.run_path(
-        str(Path("workflow/scripts/clean_dicoms.py")),
+        str(Path("workflow/scripts/prep_dicoms.py")),
         init_globals={"snakemake": snakemake},
     )
 
@@ -355,7 +355,7 @@ def make_study_tar(tmp_path, series):
     return download_dir
 
 
-class TestCleanScript:
+class TestPrepScript:
     def test_splits_series_and_keeps_others(self, tmp_path):
         download_dir = make_study_tar(
             tmp_path,
@@ -365,8 +365,8 @@ class TestCleanScript:
                 "170005": [(COMPLEX, 2), (COIL, 2), (ECHO, 2), (SLICE, 3)],
             },
         )
-        out_dir = tmp_path / "clean"
-        run_clean_script(download_dir, out_dir)
+        out_dir = tmp_path / "prepdicom"
+        run_prep_script(download_dir, out_dir)
 
         out_tar = out_dir / "study.tar"
         assert out_tar.is_file() and not out_tar.is_symlink()
@@ -386,7 +386,7 @@ class TestCleanScript:
                 for name in [names[0]]:
                     assert tf.extractfile(name).read() == orig.extractfile(name).read()
         assert not any(p.name.startswith(".work") for p in out_dir.iterdir())
-        # Later stages use the clean tar in place of the downloaded one
+        # Later stages use the prepdicom tar in place of the downloaded one
         assert find_tar_files(download_dir, out_dir) == [out_tar]
 
     def test_nothing_written_when_nothing_to_split(self, tmp_path):
@@ -394,8 +394,8 @@ class TestCleanScript:
             tmp_path,
             {"170001": [(ECHO, 2), (SLICE, 3)]},  # magnitude MEGRE
         )
-        out_dir = tmp_path / "clean"
-        run_clean_script(download_dir, out_dir)
+        out_dir = tmp_path / "prepdicom"
+        run_prep_script(download_dir, out_dir)
         assert out_dir.is_dir() and not any(out_dir.iterdir())
         # Later stages use the downloaded tar
         assert find_tar_files(download_dir, out_dir) == [download_dir / "study.tar"]

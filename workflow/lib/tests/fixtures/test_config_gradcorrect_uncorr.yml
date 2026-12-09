@@ -42,7 +42,7 @@ stages:
   query: "test_results/0_query"
   filter: "test_results/1_filter"
   download: "test_results/2_download"
-  clean: "test_results/2b_clean"
+  prepdicom: "test_results/2b_prepdicom"
   convert: "test_results/3_convert"
   fix: "test_results/4_fix"
   recon: "test_results/4b_recon"

@@ -409,7 +409,7 @@ def _set_recon(
     workdir,
     recon,
     config_name="test_config.yml",
-    clean_dicom=True,
+    prep_dicom=True,
     extract_metadata=True,
 ):
     """Add a recon section (and the stages it needs) to the test config."""
@@ -417,7 +417,7 @@ def _set_recon(
         workdir,
         config_name,
         recon=recon,
-        clean_dicom=clean_dicom,
+        prep_dicom=prep_dicom,
         extract_metadata=extract_metadata,
     )
 
@@ -467,11 +467,11 @@ class TestReconDryRun:
         assert "4b_recon/qc/aggregate_report.html" in result.stdout
         assert "derivatives/recon_combine_v1/dataset_description.json" in result.stdout
 
-    def test_recon_requires_clean_dicom(self, test_workdir):
-        _set_recon(test_workdir, {"coil_combine": True}, clean_dicom=False)
+    def test_recon_requires_prep_dicom(self, test_workdir):
+        _set_recon(test_workdir, {"coil_combine": True}, prep_dicom=False)
         result = _dry_run_all(test_workdir)
         assert result.returncode != 0
-        assert "requires clean_dicom: true" in result.stderr + result.stdout
+        assert "requires prep_dicom: true" in result.stderr + result.stdout
 
     def test_recon_requires_extract_metadata(self, test_workdir):
         _set_recon(test_workdir, {"coil_combine": True}, extract_metadata=False)
@@ -502,24 +502,24 @@ def _job(stdout, rule):
 
 
 @pytest.mark.skipif(not SNAKEMAKE_AVAILABLE, reason="Snakemake not available")
-class TestCleanAndMetadataDryRun:
-    """Dry-runs with the optional clean and metadata stages on or off."""
+class TestPrepdicomAndMetadataDryRun:
+    """Dry-runs with the optional prepdicom and metadata stages on or off."""
 
     def test_both_off_by_default(self, test_workdir):
         """Same inputs as before these stages existed, so nothing re-runs."""
         result = _dry_run_all(test_workdir)
         assert result.returncode == 0, result.stderr
-        assert "rule clean_dicoms:" not in result.stdout
+        assert "rule prep_dicoms:" not in result.stdout
         assert "rule extract_metadata:" not in result.stdout
-        assert "2b_clean" not in _job(result.stdout, "heudiconv")
+        assert "2b_prepdicom" not in _job(result.stdout, "heudiconv")
         assert "3_convert/bids-staging/sub-" in _job(result.stdout, "post_convert_fix")
 
-    def test_clean_dicom(self, test_workdir):
-        _set_config(test_workdir, clean_dicom=True)
+    def test_prep_dicom(self, test_workdir):
+        _set_config(test_workdir, prep_dicom=True)
         result = _dry_run_all(test_workdir)
         assert result.returncode == 0, result.stderr
         heudiconv = _job(result.stdout, "heudiconv")
-        assert "2b_clean/dicoms/sub-" in heudiconv
+        assert "2b_prepdicom/dicoms/sub-" in heudiconv
         assert "2_download/dicoms/sub-" in heudiconv
 
     def test_extract_metadata(self, test_workdir):
@@ -529,14 +529,14 @@ class TestCleanAndMetadataDryRun:
         metadata = _job(result.stdout, "extract_metadata")
         assert "3_convert/bids-staging/sub-" in metadata
         assert "2_download/dicoms/sub-" in metadata
-        assert "2b_clean" not in metadata
+        assert "2b_prepdicom" not in metadata
         assert "3b_metadata/bids-staging/sub-" in _job(
             result.stdout, "post_convert_fix"
         )
         assert "rule aggregate_report_metadata:" in result.stdout
 
-    def test_extract_metadata_with_clean_dicom(self, test_workdir):
-        _set_config(test_workdir, clean_dicom=True, extract_metadata=True)
+    def test_extract_metadata_with_prep_dicom(self, test_workdir):
+        _set_config(test_workdir, prep_dicom=True, extract_metadata=True)
         result = _dry_run_all(test_workdir)
         assert result.returncode == 0, result.stderr
-        assert "2b_clean/dicoms/sub-" in _job(result.stdout, "extract_metadata")
+        assert "2b_prepdicom/dicoms/sub-" in _job(result.stdout, "extract_metadata")

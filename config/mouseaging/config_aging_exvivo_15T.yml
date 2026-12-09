@@ -9,14 +9,14 @@
 final_bids_dir: "/nfs/baron/studyData/mouseAging/exvivo/bids"
 
 stages:
-  query: "/nfs/baron/studyData/mouseAging/exvivo/sourcedata/cfmm2bids/results/0_query"        # Query results (studies.tsv)
-  filter: "/nfs/baron/studyData/mouseAging/exvivo/sourcedata/cfmm2bids/results/1_filter"      # Filtered studies (studies_filtered.tsv)
-  download: "/nfs/baron/studyData/mouseAging/exvivo/sourcedata/cfmm2bids/results/2_download"  # Downloaded DICOMs
-  clean: "/nfs/baron/studyData/mouseAging/exvivo/sourcedata/cfmm2bids/results/2b_clean"       # Tar files with complex series split
-  convert: "/nfs/baron/studyData/mouseAging/exvivo/sourcedata/cfmm2bids/results/3_convert"    # Initial BIDS conversion + QC reports
-  metadata: "/nfs/baron/studyData/mouseAging/exvivo/sourcedata/cfmm2bids/results/3b_metadata" # Sidecars with extra DICOM metadata
-  fix: "/nfs/baron/studyData/mouseAging/exvivo/sourcedata/cfmm2bids/results/4_fix"            # Fixed BIDS dataset
-  recon: "/nfs/baron/studyData/mouseAging/exvivo/sourcedata/cfmm2bids/results/4b_recon"       # Coil/double-sample combined data
+  query: "/nfs/baron/studyData/mouseAging/exvivo/sourcedata/cfmm2bids/results/0_query"          # Query results (studies.tsv)
+  filter: "/nfs/baron/studyData/mouseAging/exvivo/sourcedata/cfmm2bids/results/1_filter"        # Filtered studies (studies_filtered.tsv)
+  download: "/nfs/baron/studyData/mouseAging/exvivo/sourcedata/cfmm2bids/results/2_download"    # Downloaded DICOMs
+  prepdicom: "/nfs/baron/studyData/mouseAging/exvivo/sourcedata/cfmm2bids/results/2b_prepdicom" # Tar files with complex series split
+  convert: "/nfs/baron/studyData/mouseAging/exvivo/sourcedata/cfmm2bids/results/3_convert"      # Initial BIDS conversion + QC reports
+  metadata: "/nfs/baron/studyData/mouseAging/exvivo/sourcedata/cfmm2bids/results/3b_metadata"   # Sidecars with extra DICOM metadata
+  fix: "/nfs/baron/studyData/mouseAging/exvivo/sourcedata/cfmm2bids/results/4_fix"              # Fixed BIDS dataset
+  recon: "/nfs/baron/studyData/mouseAging/exvivo/sourcedata/cfmm2bids/results/4b_recon"         # Coil/double-sample combined data
 
 # Download cache directory
 download_cache: "/nfs/baron/studyData/mouseAging/exvivo/sourcedata/cfmm2bids/results/download_cache"
@@ -70,9 +70,9 @@ credentials_file: ~/.uwo_credentials
 cfmm2tar_download_options: "--skip-derived"
 merge_duplicate_studies: false
 
-# ── Clean ─────────────────────────────────────────────────────────────────────
+# ── Prep DICOM ────────────────────────────────────────────────────────────────
 # Default: false
-clean_dicom: true # complex bruker DWI in this acquisition, so we need this
+prep_dicom: true # complex bruker DWI in this acquisition, so we need this
 
 # ── Metadata ──────────────────────────────────────────────────────────────────
 # Bruker DICOM metadata (bval/bvec, .bmat, freeshapes files, echo times,

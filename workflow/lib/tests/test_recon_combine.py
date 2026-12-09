@@ -176,7 +176,7 @@ def test_combine_failure_fails_the_job(tmp_path, monkeypatch):
 
 
 def ds_extra(index, source=250002, time="10:00:00.000000"):
-    """Sidecar fields of a double sample split by the clean stage."""
+    """Sidecar fields of a double sample split by the prepdicom stage."""
     return {
         "SourceSeriesNumber": source,
         "DoubleSampleIndex": index,
