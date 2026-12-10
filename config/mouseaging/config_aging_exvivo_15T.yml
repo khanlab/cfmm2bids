@@ -60,6 +60,7 @@ study_filter_specs:
 # ── Bids ignore ───────────────────────────────────────────────────────────────
 bidsignore:
   - '*_MEGRE.*'     # ignored because we save as single file with 11 echoes in 4th dim, instead of bids-compliant one file per echo.
+  - '*_TB1DREAM.*'  # ignored because DREAM B1 mapping does not yet have a suffix
 
 # ── Download ──────────────────────────────────────────────────────────────────
 credentials_file: ~/.uwo_credentials
@@ -83,24 +84,17 @@ recon:
 
 # ── Fixes post-conversion ─────────────────────────────────────────────────────
 post_convert_fixes:
-  # MT: 4D [MT off, MT on] -> one MTS file each
+  # MT: 4D [coil, MT off/on] -> one MTS file each for MT off and on, keeping
+  # the coils for the recon stage to combine
   - name: split_mt
     action: split_volumes
     pattern: "*_MTw.nii.gz"
+    loop: SATTRANS
     volumes:
       - suffix: mt-off_MTS
         json: {MagnetizationTransfer: false}
       - suffix: mt-on_MTS
         json: {MagnetizationTransfer: true}
-  # MP2RAGE: 4D [inv 1, inv 2] -> one file per inversion; the metadata stage
-  # writes InversionTime / FlipAngle per inversion
-  - name: split_mp2rage
-    action: split_volumes
-    pattern: "*_MP2RAGE.nii.gz"
-    per_volume_keys: [InversionTime, FlipAngle]
-    volumes:
-      - suffix: inv-1_part-mag_MP2RAGE
-      - suffix: inv-2_part-mag_MP2RAGE
   - name: mts_reptime_excitation
     action: rename_json_keys
     pattern: "*_MTS.json"

@@ -9,6 +9,7 @@ They are auto-registered via the @register_fix decorator.
 import hashlib
 import json
 import logging
+import math
 import re
 import shutil
 from collections.abc import Callable
@@ -787,6 +788,20 @@ def split_multiecho_nifti(path: Path, spec: dict) -> bool:
     return True
 
 
+def _select_volumes(img, index):
+    """Volumes ``index`` (an int or slice) of a 4D image, as stored.
+
+    Keeps the stored values and their scaling (scl_slope / scl_inter), so the
+    output holds exactly the input's data; slicing the scaled data instead
+    would rescale and requantize integer data on save.
+    """
+    if not hasattr(img.dataobj, "get_unscaled"):
+        return img.slicer[..., index]
+    out = type(img)(img.dataobj.get_unscaled()[..., index], img.affine, img.header)
+    out.header.set_slope_inter(img.dataobj.slope, img.dataobj.inter)
+    return out
+
+
 @register_fix("split_volumes")
 def split_volumes(path: Path, spec: dict) -> bool:
     """Split a 4D NIfTI into one file per volume, named and described per volume.
@@ -800,8 +815,16 @@ def split_volumes(path: Path, spec: dict) -> bool:
     stage); each output gets its own value. VolumeLoopOrder / VolumeLoopSizes
     are removed, as each output holds a single volume.
 
-    Raises when the number of volumes does not match ``volumes``, when the
-    input has side files other than its sidecar, or when an output exists.
+    With ``loop`` (a label in the sidecar's VolumeLoopOrder, e.g. ``SATTRANS``),
+    the input is split along that volume loop only: ``volumes`` lists one output
+    per value of the loop, and each output keeps the other loops (e.g. COIL,
+    for coil combination in the recon stage), with VolumeLoopOrder /
+    VolumeLoopSizes updated to match. ``per_volume_keys`` then hold one value
+    per value of the loop.
+
+    Raises when the number of volumes (or loop values) does not match
+    ``volumes``, when the input has side files other than its sidecar, or when
+    an output exists.
     """
     if path.name.endswith(".nii.gz"):
         ext = ".nii.gz"
@@ -818,11 +841,6 @@ def split_volumes(path: Path, spec: dict) -> bool:
 
     img = nib.load(path)
     n_vols = img.shape[3] if len(img.shape) == 4 else 1
-    if n_vols != len(volumes):
-        raise ValueError(
-            f"split_volumes: {path.name} has {n_vols} volume(s), but "
-            f"{len(volumes)} are listed in 'volumes'"
-        )
 
     json_path = path.parent / f"{stem}.json"
     others = [p for p in path.parent.glob(f"{stem}.*") if p not in (path, json_path)]
@@ -833,16 +851,63 @@ def split_volumes(path: Path, spec: dict) -> bool:
         )
     sidecar = json.loads(json_path.read_text()) if json_path.exists() else None
 
+    # Volumes of each output (as a slice of the input's 4th dimension), and the
+    # volume loops each output keeps
+    loop = spec.get("loop")
+    kept_order, kept_sizes = [], []
+    if loop is None:
+        n_out = n_vols
+        out_slices = list(range(n_vols))
+    else:
+        order = (sidecar or {}).get("VolumeLoopOrder") or []
+        sizes = (sidecar or {}).get("VolumeLoopSizes") or []
+        if loop not in order or len(order) != len(sizes):
+            raise ValueError(
+                f"split_volumes: loop {loop!r} is not in the VolumeLoopOrder of "
+                f"{path.name} ({order})"
+            )
+        if math.prod(sizes) != n_vols:
+            raise ValueError(
+                f"split_volumes: VolumeLoopSizes {sizes} of {path.name} do not "
+                f"match its {n_vols} volume(s)"
+            )
+        j = order.index(loop)
+        n_out = sizes[j]
+        outer = math.prod(sizes[:j])
+        inner = math.prod(sizes[j + 1 :])
+        # Loops are outer -> inner: each value of the outermost loop is a block
+        # of volumes, of the innermost loop every n-th volume
+        if outer == 1:
+            out_slices = [slice(i * inner, (i + 1) * inner) for i in range(n_out)]
+        elif inner == 1:
+            out_slices = [slice(i, n_vols, n_out) for i in range(n_out)]
+        else:
+            raise ValueError(
+                f"split_volumes: splitting {path.name} along the middle loop "
+                f"{loop!r} of {order} is not supported"
+            )
+        kept_order = order[:j] + order[j + 1 :]
+        kept_sizes = sizes[:j] + sizes[j + 1 :]
+        if math.prod(kept_sizes) == 1:
+            out_slices = [s.start for s in out_slices]
+            kept_order, kept_sizes = [], []
+    if n_out != len(volumes):
+        what = "volume(s)" if loop is None else f"value(s) of loop {loop}"
+        raise ValueError(
+            f"split_volumes: {path.name} has {n_out} {what}, but "
+            f"{len(volumes)} are listed in 'volumes'"
+        )
+
     per_volume = {}
     for key in spec.get("per_volume_keys", []):
         if sidecar is None or key not in sidecar:
             logger.warning(f"split_volumes: {key} not in the sidecar of {path.name}")
             continue
         values = sidecar[key]
-        if not isinstance(values, list) or len(values) != n_vols:
+        if not isinstance(values, list) or len(values) != n_out:
             raise ValueError(
                 f"split_volumes: {key} of {path.name} is {values!r}, not one "
-                f"value per volume ({n_vols})"
+                f"value per output ({n_out})"
             )
         per_volume[key] = values
 
@@ -866,19 +931,23 @@ def split_volumes(path: Path, spec: dict) -> bool:
         raise ValueError(f"split_volumes: outputs already exist: {existing}")
 
     for i, (vol, out_stem) in enumerate(zip(volumes, out_stems, strict=True)):
-        nib.save(img.slicer[..., i], path.parent / f"{out_stem}{ext}")
+        nib.save(_select_volumes(img, out_slices[i]), path.parent / f"{out_stem}{ext}")
         if sidecar is not None:
             out_json = {
                 k: v
                 for k, v in sidecar.items()
                 if k not in ("VolumeLoopOrder", "VolumeLoopSizes")
             }
+            if kept_order:
+                out_json["VolumeLoopOrder"] = kept_order
+                out_json["VolumeLoopSizes"] = kept_sizes
             out_json.update({k: v[i] for k, v in per_volume.items()})
             out_json.update(vol.get("json", {}))
             with open(path.parent / f"{out_stem}.json", "w") as f:
                 json.dump(out_json, f, indent=2)
                 f.write("\n")
-        logger.info(f"split_volumes: {path.name} volume {i} → {out_stem}{ext}")
+        what = "volume" if loop is None else f"{loop}"
+        logger.info(f"split_volumes: {path.name} {what} {i} → {out_stem}{ext}")
 
     path.unlink()
     json_path.unlink(missing_ok=True)

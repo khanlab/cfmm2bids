@@ -1407,6 +1407,113 @@ class TestSplitVolumes:
             "MagnetizationTransfer": True,
         }
 
+    def test_loop_keeps_coils(self, tmp_path):
+        # Complex MT before coil combination: volumes [c1 off, c1 on, c2 off, c2 on]
+        nii = self._make(
+            tmp_path,
+            "sub-1_flip-1_part-real_MTw",
+            n_vols=4,
+            sidecar={
+                "NumberOfCoils": 2,
+                "VolumeLoopOrder": ["COIL", "SATTRANS"],
+                "VolumeLoopSizes": [2, 2],
+            },
+        )
+        assert split_volumes(nii, {**self.MT_SPEC, "loop": "SATTRANS"})
+        for stem, vols in (("mt-off", [0, 2]), ("mt-on", [1, 3])):
+            out = tmp_path / f"sub-1_flip-1_{stem}_part-real_MTS"
+            img = nib.load(f"{out}.nii.gz")
+            assert img.shape == (4, 4, 3, 2)
+            assert img.get_data_dtype() == np.int16
+            assert np.asanyarray(img.dataobj)[0, 0, 0].tolist() == vols
+            side = json.loads(Path(f"{out}.json").read_text())
+            assert side["VolumeLoopOrder"] == ["COIL"]
+            assert side["VolumeLoopSizes"] == [2]
+            assert side["NumberOfCoils"] == 2
+        assert not nii.exists()
+
+    def test_keeps_scaled_values_exactly(self, tmp_path):
+        raw = np.arange(4 * 4 * 3 * 4, dtype=np.int16).reshape(4, 4, 3, 4) - 50
+        img = nib.Nifti1Image(raw, np.eye(4))
+        img.header.set_slope_inter(0.0342, 1.5)
+        nii = tmp_path / "sub-1_MTw.nii.gz"
+        nib.save(img, nii)
+        (tmp_path / "sub-1_MTw.json").write_text(
+            json.dumps(
+                {"VolumeLoopOrder": ["COIL", "SATTRANS"], "VolumeLoopSizes": [2, 2]}
+            )
+        )
+        expected = np.asanyarray(nib.load(nii).dataobj)[..., 1::2]
+        split_volumes(nii, {**self.MT_SPEC, "loop": "SATTRANS"})
+        out = nib.load(tmp_path / "sub-1_mt-on_MTS.nii.gz")
+        assert out.get_data_dtype() == np.int16
+        assert np.array_equal(out.dataobj.get_unscaled(), raw[..., 1::2])
+        assert np.array_equal(np.asanyarray(out.dataobj), expected)
+
+    def test_loop_outer(self, tmp_path):
+        nii = self._make(
+            tmp_path,
+            "sub-1_MTw",
+            n_vols=4,
+            sidecar={
+                "VolumeLoopOrder": ["SATTRANS", "COIL"],
+                "VolumeLoopSizes": [2, 2],
+            },
+        )
+        split_volumes(nii, {**self.MT_SPEC, "loop": "SATTRANS"})
+        img = nib.load(tmp_path / "sub-1_mt-on_MTS.nii.gz")
+        assert np.asanyarray(img.dataobj)[0, 0, 0].tolist() == [2, 3]
+
+    def test_loop_only_loop_gives_3d(self, tmp_path):
+        nii = self._make(
+            tmp_path,
+            "sub-1_MTw",
+            sidecar={"VolumeLoopOrder": ["SATTRANS"], "VolumeLoopSizes": [2]},
+        )
+        split_volumes(nii, {**self.MT_SPEC, "loop": "SATTRANS"})
+        img = nib.load(tmp_path / "sub-1_mt-on_MTS.nii.gz")
+        assert img.shape == (4, 4, 3)
+        assert np.all(np.asanyarray(img.dataobj) == 1)
+        side = json.loads((tmp_path / "sub-1_mt-on_MTS.json").read_text())
+        assert "VolumeLoopOrder" not in side
+
+    def test_loop_missing(self, tmp_path):
+        nii = self._make(
+            tmp_path,
+            "sub-1_MTw",
+            n_vols=4,
+            sidecar={"VolumeLoopOrder": ["COIL", "ECHO"], "VolumeLoopSizes": [2, 2]},
+        )
+        with pytest.raises(ValueError, match="not in the VolumeLoopOrder"):
+            split_volumes(nii, {**self.MT_SPEC, "loop": "SATTRANS"})
+        assert nii.exists()
+
+    def test_loop_size_mismatch(self, tmp_path):
+        nii = self._make(
+            tmp_path,
+            "sub-1_MTw",
+            n_vols=6,
+            sidecar={
+                "VolumeLoopOrder": ["COIL", "SATTRANS"],
+                "VolumeLoopSizes": [2, 3],
+            },
+        )
+        with pytest.raises(ValueError, match="3 value"):
+            split_volumes(nii, {**self.MT_SPEC, "loop": "SATTRANS"})
+
+    def test_loop_middle_unsupported(self, tmp_path):
+        nii = self._make(
+            tmp_path,
+            "sub-1_MTw",
+            n_vols=8,
+            sidecar={
+                "VolumeLoopOrder": ["COIL", "SATTRANS", "ECHO"],
+                "VolumeLoopSizes": [2, 2, 2],
+            },
+        )
+        with pytest.raises(ValueError, match="middle loop"):
+            split_volumes(nii, {**self.MT_SPEC, "loop": "SATTRANS"})
+
     def test_entities_in_bids_order(self, tmp_path):
         nii = self._make(tmp_path, "sub-1_run-2_part-mag_MP2RAGE")
         split_volumes(
@@ -1433,7 +1540,7 @@ class TestSplitVolumes:
             "per_volume_keys": ["InversionTime"],
             "volumes": [{"suffix": "inv-1_MP2RAGE"}, {"suffix": "inv-2_MP2RAGE"}],
         }
-        with pytest.raises(ValueError, match="not one value per volume"):
+        with pytest.raises(ValueError, match="not one value per output"):
             split_volumes(nii, spec)
         assert nii.exists()
 

@@ -106,7 +106,7 @@ Applies post-conversion fixes to the BIDS dataset. Available fix actions:
 - **update_json**: Update JSON sidecar metadata (e.g., add PhaseEncodingDirection)
 - **fix_orientation**: Reorient NIfTI files to canonical RAS+ orientation
 - **gen_mp2rage_uni_den**: Generate a noise-robust MP2RAGE UNI-DEN T1w image from UNI, INV1, and INV2
-- **split_volumes**: Split a 4D NIfTI into one file per volume, each with its own name and sidecar fields (e.g. MT off/on, MP2RAGE inversions)
+- **split_volumes**: Split a 4D NIfTI into one file per volume, each with its own name and sidecar fields (e.g. MT off/on, MP2RAGE inversions). With `loop`, split along one volume loop of the sidecar's `VolumeLoopOrder` (from the metadata stage) and keep the other loops, e.g. complex MT data before coil combination, where each output keeps all coils for the recon stage to combine. The stored values and their scaling are kept exactly
 
 Outputs:
 - `bids-staging/sub-*/ses-*/` - Intermediate fixed BIDS data per subject/session
@@ -395,7 +395,8 @@ post_convert_fixes:
   - name: split_mt
     pattern: "anat/*_MTw.nii.gz"
     action: split_volumes
-    volumes:                 # in volume order
+    loop: SATTRANS           # optional: split along this volume loop, keep the others (e.g. COIL)
+    volumes:                 # in volume order (or loop order, with loop)
       - suffix: mt-off_MTS   # replaces the input's suffix (entities put in BIDS order)
         json: {MagnetizationTransfer: false}
       - suffix: mt-on_MTS

@@ -471,9 +471,15 @@ post_convert_fixes:
   #   input's suffix, and json sets fields in its sidecar. per_volume_keys are
   #   sidecar fields with one value per volume (e.g. written by the metadata
   #   stage for a 4D MP2RAGE); each output gets its own value.
+  #   Optional loop: split along one volume loop of the sidecar's
+  #   VolumeLoopOrder (written by the metadata stage) and keep the others,
+  #   e.g. complex MT data before coil combination ([COIL, SATTRANS]): volumes
+  #   then lists one file per value of the loop, each keeping all coils for
+  #   the recon stage to combine.
   # - name: split_mt
   #   pattern: "anat/*_MTw.nii.gz"
   #   action: split_volumes
+  #   loop: SATTRANS           # optional
   #   volumes:
   #     - suffix: mt-off_MTS
   #       json: {MagnetizationTransfer: false}
