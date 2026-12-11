@@ -341,7 +341,9 @@ def infotodict(seqinfo):
                 ):  # Only need magnitude for this
                     if "0001-" in s.series_id:  # Standard recon, which gives the B1 map
                         info[dream_b1map_fl1].append(s.series_id)
-                    elif "0002-" in s.series_id or "0003-" in s.series_id:  # image output
+                    elif (
+                        "0002-" in s.series_id or "0003-" in s.series_id
+                    ):  # image output
                         info[dream_b1map_fl1_raw].append(s.series_id)
             elif "_STFA75" in desc:
                 if "REAL" not in str(s.image_type) and (
@@ -349,7 +351,9 @@ def infotodict(seqinfo):
                 ):  # Only need magnitude for this
                     if "0001-" in s.series_id:  # Standard recon, which gives the B1 map
                         info[dream_b1map_fl2].append(s.series_id)
-                    elif "0002-" in s.series_id or "0003-" in s.series_id:  # image output
+                    elif (
+                        "0002-" in s.series_id or "0003-" in s.series_id
+                    ):  # image output
                         info[dream_b1map_fl2_raw].append(s.series_id)
             else:
                 if "REAL" not in str(s.image_type) and (
@@ -357,7 +361,9 @@ def infotodict(seqinfo):
                 ):  # Only need magnitude for this
                     if "0001-" in s.series_id:  # Standard recon, which gives the B1 map
                         info[dream_b1map].append(s.series_id)
-                    elif "0002-" in s.series_id or "0003-" in s.series_id:  # image output
+                    elif (
+                        "0002-" in s.series_id or "0003-" in s.series_id
+                    ):  # image output
                         info[dream_b1map_raw].append(s.series_id)
 
     return info

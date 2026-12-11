@@ -128,9 +128,9 @@ class TestSnakemakeDryRun:
         )
 
         # Check that dry-run succeeds
-        assert (
-            result.returncode == 0
-        ), f"Dry-run failed with stderr:\n{result.stderr}\nstdout:\n{result.stdout}"
+        assert result.returncode == 0, (
+            f"Dry-run failed with stderr:\n{result.stderr}\nstdout:\n{result.stdout}"
+        )
 
     def test_workflow_dry_run_download_stage(self, test_workdir):
         """Test that download stage dry-run succeeds."""
@@ -294,9 +294,9 @@ class TestDataFixtures:
         fixtures_dir = Path(__file__).parent / "fixtures"
         config_file = fixtures_dir / "test_config_gradcorrect_uncorr.yml"
 
-        assert (
-            config_file.exists()
-        ), "test_config_gradcorrect_uncorr.yml fixture should exist"
+        assert config_file.exists(), (
+            "test_config_gradcorrect_uncorr.yml fixture should exist"
+        )
 
         content = config_file.read_text()
         assert "search_specs" in content
