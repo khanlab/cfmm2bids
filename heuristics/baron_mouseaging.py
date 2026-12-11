@@ -8,6 +8,8 @@ def infotodict(seqinfo):
     """
     Heuristic evaluator for the mouse aging acquisitions at 15T (Bruker ParaVision 360).
 
+    All contain _run-{item:01d} in case a scan had to be repeated for any particular reason
+
     Notes on Bruker DICOM structure
     --------------------------------
     - Series numbers are scan * 10000 + reconstruction (e.g. 200003 = scan 20, reco 3).
@@ -37,54 +39,54 @@ def infotodict(seqinfo):
 
     # ── MEGRE ─────────────────────────────────────────────────
     megre_FA10_real = create_key(
-        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-megre_flip-1_part-real_MEGRE"
+        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-megre_run-{item:01d}_flip-1_part-real_MEGRE"
     )
     megre_FA10_imag = create_key(
-        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-megre_flip-1_part-imag_MEGRE"
+        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-megre_run-{item:01d}_flip-1_part-imag_MEGRE"
     )
     megre_FA35_real = create_key(
-        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-megre_flip-2_part-real_MEGRE"
+        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-megre_run-{item:01d}_flip-2_part-real_MEGRE"
     )
     megre_FA35_imag = create_key(
-        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-megre_flip-2_part-imag_MEGRE"
+        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-megre_run-{item:01d}_flip-2_part-imag_MEGRE"
     )
     megre_FA70_real = create_key(
-        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-megre_flip-3_part-real_MEGRE"
+        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-megre_run-{item:01d}_flip-3_part-real_MEGRE"
     )
     megre_FA70_imag = create_key(
-        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-megre_flip-3_part-imag_MEGRE"
+        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-megre_run-{item:01d}_flip-3_part-imag_MEGRE"
     )
 
     # ── Magnetization Transfer ───────────────────────────────────────────────────────
     # Bruker puts MToff and MTon into a single 4D dataset, which is not bids compliant.
     # We use the non-bids compliant "MTw" suffix so that we can catch that during the fix stage of cfmm2bids
     mtw_real = create_key(
-        "sub-{subject}/{session}/anat/sub-{subject}_{session}_flip-1_part-real_MTw"
+        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-flash_run-{item:01d}_flip-1_part-real_MTw"
     )
     mtw_imag = create_key(
-        "sub-{subject}/{session}/anat/sub-{subject}_{session}_flip-1_part-imag_MTw"
+        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-flash_run-{item:01d}_flip-1_part-imag_MTw"
     )
     mtw_t1_real = create_key(
-        "sub-{subject}/{session}/anat/sub-{subject}_{session}_flip-2_mt-off_part-real_MTS"
+        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-flash_run-{item:01d}_flip-2_mt-off_part-real_MTS"
     )
     mtw_t1_imag = create_key(
-        "sub-{subject}/{session}/anat/sub-{subject}_{session}_flip-2_mt-off_part-imag_MTS"
+        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-flash_run-{item:01d}_flip-2_mt-off_part-imag_MTS"
     )
 
     # ── Structural ───────────────────────────────────────────────────────────
     t1w_flash = create_key(
-        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-flash_T1w"
+        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-flash_run-{item:01d}_T1w"
     )
     t1w_flash_denoised = create_key(
-        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-flash_rec-denoised_T1w"
+        "sub-{subject}/{session}/anat/sub-{subject}_{session}_acq-flash_rec-denoised_run-{item:01d}_T1w"
     )
 
     # ── B1 mapping with DREAM ───────────────────────────────────────────────────────────
     dream_b1map = create_key(
-        "sub-{subject}/{session}/fmap/sub-{subject}_{session}_acq-dream_TB1map"
+        "sub-{subject}/{session}/fmap/sub-{subject}_{session}_acq-dream_run-{item:01d}_TB1map"
     )
     dream_b1map_raw = create_key(
-        "sub-{subject}/{session}/fmap/sub-{subject}_{session}_acq-dream_TB1DREAM"
+        "sub-{subject}/{session}/fmap/sub-{subject}_{session}_acq-dream_run-{item:01d}_TB1DREAM"
     )
 
     info = {
