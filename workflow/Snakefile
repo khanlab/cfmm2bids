@@ -69,9 +69,7 @@ use_recon = coil_combine or dsamp_combine
 if use_recon and not prep_dicom:
     # recon relies on the prepdicom stage splitting complex data, so that every
     # complex series has coils as the outer volume loop
-    raise ValueError(
-        "recon (coil_combine / dsamp_combine) requires prep_dicom: true"
-    )
+    raise ValueError("recon (coil_combine / dsamp_combine) requires prep_dicom: true")
 if use_recon and not extract_metadata:
     # recon relies on the coil / volume loop fields of the metadata stage
     raise ValueError(
@@ -1239,6 +1237,7 @@ rule recon_dataset_description:
                 f,
                 indent=2,
             )
+
 
 
 rule clean:
