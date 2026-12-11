@@ -1,8 +1,11 @@
+import json
 from pathlib import Path
 
 import pandas as pd
+import yaml
 
 from lib.bids_fixes import get_fix_input_status, get_fix_inputs
+from lib.dicom_metadata import BIDSIGNORE as METADATA_BIDSIGNORE
 from lib.query_filter import (
     compute_query_hash,
     post_filter,
@@ -21,14 +24,58 @@ stages = config.get("stages", {})
 stage_query = Path(stages.get("query", "results/0_query"))
 stage_filter = Path(stages.get("filter", "results/1_filter"))
 stage_download = Path(stages.get("download", "results/2_download"))
+stage_prepdicom = Path(stages.get("prepdicom", "results/2b_prepdicom"))
 stage_convert = Path(stages.get("convert", "results/3_convert"))
+stage_metadata = Path(stages.get("metadata", "results/3b_metadata"))
 stage_fix = Path(stages.get("fix", "results/4_fix"))
+stage_recon = Path(stages.get("recon", "results/4b_recon"))
 stage_gradcorr = Path(stages.get("gradcorr", "results/5_gradcorr"))
+
+# Optional DICOM preparation stage (between download and convert)
+prep_dicom = config.get("prep_dicom", False)
+# Renamed from clean_dicom / stages.clean: stop rather than silently skip it
+if "clean_dicom" in config or "clean" in stages:
+    raise ValueError(
+        "the clean stage was renamed: use prep_dicom instead of clean_dicom, "
+        "and stages.prepdicom instead of stages.clean"
+    )
+
+# Optional metadata stage (between convert and fix): DICOM header information
+# that dcm2niix does not write (e.g. Bruker bval/bvec, coils, echo times).
+# The fix stage reads its output when enabled, otherwise the convert output.
+extract_metadata = config.get("extract_metadata", False)
+stage_before_fix = stage_metadata if extract_metadata else stage_convert
 
 # Centralized download cache
 download_cache = Path(config.get("download_cache", "results/download_cache"))
 
 final_bids_dir = Path(config.get("final_bids_dir", "bids"))
+
+# Recon stage settings (combine coils and/or double samples)
+# Bump RECON_VERSION when the recon algorithms change, so results are written
+# to a new derivatives folder instead of mixing with older versions.
+RECON_VERSION = 1
+recon_config = config.get("recon") or {}
+if isinstance(recon_config, list):  # also accept a list of single-key mappings
+    recon_config = {k: v for item in recon_config for k, v in item.items()}
+# Defaults (e.g. the list of birdcage coils) come from config/recon.yml in the repo;
+# options under `recon:` in the user config override them
+RECON_DEFAULTS_FILE = Path(workflow.basedir).parent / "config" / "recon.yml"
+with open(RECON_DEFAULTS_FILE) as f:
+    recon_config = {**((yaml.safe_load(f) or {}).get("recon") or {}), **recon_config}
+coil_combine = recon_config.get("coil_combine", False)
+dsamp_combine = recon_config.get("dsamp_combine", False)
+use_recon = coil_combine or dsamp_combine
+if use_recon and not prep_dicom:
+    # recon relies on the prepdicom stage splitting complex data, so that every
+    # complex series has coils as the outer volume loop
+    raise ValueError("recon (coil_combine / dsamp_combine) requires prep_dicom: true")
+if use_recon and not extract_metadata:
+    # recon relies on the coil / volume loop fields of the metadata stage
+    raise ValueError(
+        "recon (coil_combine / dsamp_combine) requires extract_metadata: true"
+    )
+recon_bids_dir = final_bids_dir / "derivatives" / f"recon_combine_v{RECON_VERSION}"
 
 # Gradient nonlinearity correction settings
 gradcorrect_config = config.get("gradcorrect", {})
@@ -48,6 +95,11 @@ create_bids_uncorr = use_gradcorrect and gradcorrect_config.get(
     "create_bids_uncorr", False
 )
 final_bids_uncorr_dir = Path(config.get("final_bids_uncorr_dir", "bids_uncorr"))
+
+# Recon runs on the uncorrected (fix-stage) data. When gradcorrect is enabled,
+# it is then applied to the recon results, and those go to the derivatives.
+stage_recon_gradcorr = stage_gradcorr / "recon"
+stage_recon_final = stage_recon_gradcorr if use_gradcorrect else stage_recon
 
 # ----------
 # 0 - query
@@ -127,6 +179,28 @@ sessions = df[["subject", "session"]].drop_duplicates().session
 # Get unique UIDs for download cache
 unique_uids = df["StudyInstanceUID"].unique().tolist()
 
+# Collect recon derivative targets when any recon option is enabled.
+# Sessions are tracked with marker files, because sessions with nothing to
+# recon are not written to the derivatives folder.
+_recon_targets = (
+    [
+        *expand(
+            stage_recon / "assembled/sub-{subject}_ses-{session}.done",
+            zip,
+            subject=subjects,
+            session=sessions,
+        ),
+        recon_bids_dir / "dataset_description.json",
+        stage_recon / "qc/aggregate_report.html",
+    ]
+    if use_recon
+    else []
+)
+
+_metadata_targets = (
+    [stage_metadata / "qc/aggregate_report.html"] if extract_metadata else []
+)
+
 # Collect uncorrected BIDS targets when gradcorrect + create_bids_uncorr are both enabled
 _bids_uncorr_targets = (
     [
@@ -157,6 +231,8 @@ rule all:
         stage_convert / "qc/aggregate_report.html",
         stage_fix / "qc/aggregate_report.html",
         stage_fix / "qc/fix_external_inputs.tsv",
+        _metadata_targets,
+        _recon_targets,
         _bids_uncorr_targets,
 
 
@@ -170,15 +246,39 @@ rule download:
         ),
 
 
+rule prepdicom:
+    input:
+        expand(
+            (
+                stage_prepdicom / "dicoms/sub-{subject}/ses-{session}"
+                if prep_dicom
+                else stage_download / "dicoms/sub-{subject}/ses-{session}"
+            ),
+            zip,
+            subject=subjects,
+            session=sessions,
+        ),
+
+
 rule convert:
     input:
         validator_json=stage_convert / "qc/bids_validator.json",
+
+
+rule metadata:
+    input:
+        _metadata_targets,
 
 
 rule fix:
     input:
         validator_json=stage_fix / "qc/bids_validator.json",
         aggregate_report=stage_fix / "qc/aggregate_report.html",
+
+
+rule recon:
+    input:
+        _recon_targets,
 
 
 rule qc:
@@ -266,17 +366,63 @@ rule link_to_tar:
         "scripts/link_to_tar.py"
 
 
+def get_dicom_dirs(wildcards):
+    """
+    DICOM inputs of the stages that read the downloaded tar files (heudiconv,
+    metadata). With prep_dicom: true, the prepdicom-stage folder is added: its tar
+    files replace the downloaded ones of the same name (lib.utils.find_tar_files).
+    With prep_dicom: false the prepdicom stage is not part of the workflow.
+    """
+    dirs = {
+        "dicoms_dir": str(stage_download / "dicoms/sub-{subject}/ses-{session}").format(
+            **wildcards
+        )
+    }
+    if prep_dicom:
+        dirs["prepdicom_dir"] = str(
+            stage_prepdicom / "dicoms/sub-{subject}/ses-{session}"
+        ).format(**wildcards)
+    return dirs
+
+
+rule prep_dicoms:
+    """
+    Split complex series in the DICOM tar files (only when prep_dicom: true).
+
+    Complex series are split by complex component and double sample (and cycle,
+    if still > 65535 frames), with coil as the outer volume loop, and a new tar
+    of the same name is written with the split files in place of the originals.
+    Tar files with nothing to split are not written; the downloaded ones are
+    used instead (see get_dicom_dirs).
+    """
+    input:
+        dicoms_dir=rules.link_to_tar.output.dicoms_dir,
+    output:
+        # temp: deleted once heudiconv and the metadata stage have read it
+        dicoms_dir=temp(
+            directory(stage_prepdicom / "dicoms/sub-{subject}/ses-{session}")
+        ),
+    log:
+        "logs/prepdicom/sub-{subject}_ses-{session}.log",
+    threads: 1
+    resources:
+        mem_mb=32000,
+        runtime=240,
+    script:
+        "scripts/prep_dicoms.py"
+
+
 rule heudiconv:
     """
     Run heudiconv to convert DICOMs to BIDS format.
-    
+
     Automatically handles both single-study and multi-study cases:
     - Single study: runs heudiconv directly on the DICOM directory
     - Multiple studies (when merge_duplicate_studies=true): processes each tar file
       separately with heudiconv, then merges outputs with series ID offsetting
     """
     input:
-        dicoms_dir=rules.link_to_tar.output.dicoms_dir,
+        unpack(get_dicom_dirs),
         heuristic=config["heuristic"],
         base_heuristics=config.get("base_heuristics", []),
         dcmconfig_json=config["dcmconfig_json"],
@@ -306,7 +452,13 @@ rule heudiconv:
 
 rule bidsignore:
     params:
-        lines=config.get("bidsignore", []),
+        # Side files of the metadata stage are added when it is enabled
+        lines=list(
+            dict.fromkeys(
+                config.get("bidsignore", [])
+                + (METADATA_BIDSIGNORE if extract_metadata else [])
+            )
+        ),
     output:
         ignore="{prefix}/bids-staging/.bidsignore",
     resources:
@@ -456,6 +608,56 @@ def get_all_fix_input_status(wildcards):
     return rows
 
 
+rule extract_metadata:
+    """
+    Add DICOM header information that dcm2niix does not write to the sidecars,
+    plus side files (e.g. .bval/.bvec/.bmat), see lib/dicom_metadata.py.
+    Sidecars are matched to their DICOM series by SeriesNumber, so this does not
+    depend on the heuristic's file names. The DICOMs are those heudiconv
+    converted (prepdicom-stage tar files when there are any).
+    Only used when extract_metadata is true.
+    """
+    input:
+        unpack(get_dicom_dirs),
+        bids_subj_dir=stage_convert / "bids-staging/sub-{subject}/ses-{session}",
+    output:
+        bids_subj_dir=directory(
+            stage_metadata / "bids-staging/sub-{subject}/ses-{session}"
+        ),
+        summary=stage_metadata
+        / "qc/sub-{subject}/ses-{session}/sub-{subject}_ses-{session}_metadata.json",
+    log:
+        "logs/metadata/sub-{subject}_ses-{session}.log",
+    threads: 1
+    resources:
+        mem_mb=16000,
+        runtime=120,
+    script:
+        "scripts/extract_metadata.py"
+
+
+rule aggregate_report_metadata:
+    """QC report of the metadata stage: what was added to each sidecar."""
+    input:
+        summaries=expand(
+            stage_metadata
+            / "qc/sub-{subject}/ses-{session}/sub-{subject}_ses-{session}_metadata.json",
+            zip,
+            subject=subjects,
+            session=sessions,
+        ),
+    output:
+        html_report=stage_metadata / "qc/aggregate_report.html",
+    log:
+        "logs/aggregate_report/aggregate_report_metadata.log",
+    threads: 1
+    resources:
+        mem_mb=4000,
+        runtime=10,
+    script:
+        "scripts/generate_metadata_report.py"
+
+
 rule check_fix_inputs:
     """
     QC table of external files read by post_convert_fixes (e.g. copy_from_path
@@ -498,7 +700,7 @@ rule post_convert_fix:
     (defined in config['post_convert_fixes']) sequentially.
     """
     input:
-        bids_subj_dir=stage_convert / "bids-staging/sub-{subject}/ses-{session}",
+        bids_subj_dir=stage_before_fix / "bids-staging/sub-{subject}/ses-{session}",
         external=get_post_convert_fix_external_inputs,
     output:
         bids_subj_dir=directory(stage_fix / "bids-staging/sub-{subject}/ses-{session}"),
@@ -586,6 +788,9 @@ rule gradcorrect:
     shadow:
         "minimal"
     shell:
+        # An empty session (e.g. nothing to recon) is passed through as is
+        'if [ -z "$(ls -A {input.bids_subj_dir})" ]; then '
+        "mkdir -p {output.bids_subj_dir} &> {log}; else "
         "mkdir -p bids_in/sub-{wildcards.subject} &> {log} && "
         "ln -sr {input.dataset_description} bids_in/ &>> {log} && "
         "ln -sr {input.bidsignore} bids_in/ &>> {log} && "
@@ -595,7 +800,7 @@ rule gradcorrect:
         "--grad_coeff_file {params.grad_coeff_file} &>> {log} && "
         "mkdir -p $(dirname {output.bids_subj_dir}) &>> {log} && "
         "mv bids_out/sub-{wildcards.subject}/ses-{wildcards.session} "
-        "{output.bids_subj_dir} &>> {log}"
+        "{output.bids_subj_dir} &>> {log}; fi"
 
 
 rule validate_fixed:
@@ -867,6 +1072,172 @@ rule copy_final_bids_uncorr_top_level_files:
         "logs/assemble_final_bids_uncorr/copy_{filename}.log",
     shell:
         "cp {input.src_file} {output.dst_file} &> {log}"
+
+
+rule recon_combine:
+    """
+    Combine coils and/or double samples with custom recon code.
+    Runs per subject/session on the uncorrected fix-stage data; when gradcorrect
+    is enabled it is applied afterwards to the recon results (gradcorrect_recon).
+    Coil combination always runs before double-sample combination; when both
+    are enabled only the final result is kept. Only reconned series are
+    written. Only used when recon.coil_combine or recon.dsamp_combine is true.
+    """
+    input:
+        bids_subj_dir=stage_fix / "bids-staging/sub-{subject}/ses-{session}",
+    output:
+        # temp: deleted once copied to the derivatives folder (or gradcorrected)
+        bids_subj_dir=temp(
+            directory(stage_recon / "bids-staging/sub-{subject}/ses-{session}")
+        ),
+        qc_figs=directory(stage_recon / "qc/sub-{subject}/ses-{session}/figs"),
+        qc_summary=stage_recon
+        / "qc/sub-{subject}/ses-{session}/sub-{subject}_ses-{session}_recon.json",
+    params:
+        coil_combine=coil_combine,
+        dsamp_combine=dsamp_combine,
+        birdcage_coils=recon_config.get("birdcage_coils") or [],
+        beta_val=recon_config.get("beta_val", 30),
+    log:
+        "logs/recon_combine/sub-{subject}_ses-{session}.log",
+    threads: 1
+    resources:
+        mem_mb=32000,
+        runtime=240,
+    script:
+        "scripts/recon_combine.py"
+
+
+use rule gradcorrect as gradcorrect_recon with:
+    input:
+        bids_subj_dir=stage_recon / "bids-staging/sub-{subject}/ses-{session}",
+        dataset_description=stage_fix / "bids-staging/dataset_description.json",
+        bidsignore=stage_fix / "bids-staging/.bidsignore",
+    output:
+        bids_subj_dir=directory(
+            stage_recon_gradcorr / "bids-staging/sub-{subject}/ses-{session}"
+        ),
+    log:
+        "logs/gradcorrect_recon/sub-{subject}_ses-{session}.log",
+
+
+rule assemble_recon_bids:
+    """
+    Copy the recon results for one session into the derivatives folder
+    (gradient corrected if gradcorrect is enabled). Sessions with nothing
+    reconned are not written, so everything in the derivatives folder has
+    been reconned. The output is a marker file.
+    """
+    input:
+        bids_subj_dir=stage_recon_final / "bids-staging/sub-{subject}/ses-{session}",
+    output:
+        touch(stage_recon / "assembled/sub-{subject}_ses-{session}.done"),
+    params:
+        dst=lambda wildcards: recon_bids_dir
+        / f"sub-{wildcards.subject}/ses-{wildcards.session}",
+    threads: 1
+    resources:
+        mem_mb=4000,
+        runtime=5,
+    localrule: True
+    log:
+        "logs/assemble_recon_bids/sub-{subject}_ses-{session}.log",
+    shell:
+        "rm -rf {params.dst} &> {log} && "
+        'if [ -n "$(ls -A {input.bids_subj_dir})" ]; then '
+        "mkdir -p $(dirname {params.dst}) &>> {log} && "
+        "cp -RL {input.bids_subj_dir} {params.dst} &>> {log}; fi"
+
+
+rule subject_report_recon:
+    """Generate the recon QC report for a single subject/session"""
+    input:
+        summary=stage_recon
+        / "qc/sub-{subject}/ses-{session}/sub-{subject}_ses-{session}_recon.json",
+        figs=stage_recon / "qc/sub-{subject}/ses-{session}/figs",
+    output:
+        html_report=stage_recon
+        / "qc/sub-{subject}/ses-{session}/sub-{subject}_ses-{session}_report.html",
+    params:
+        recon_defaults_file="config/recon.yml",
+    log:
+        "logs/subject_report_recon/sub-{subject}_ses-{session}.log",
+    threads: 1
+    resources:
+        mem_mb=4000,
+        runtime=10,
+    script:
+        "scripts/generate_recon_report.py"
+
+
+rule aggregate_report_recon:
+    """Generate the recon QC report linking all subject reports, with warnings"""
+    input:
+        summaries=expand(
+            stage_recon
+            / "qc/sub-{subject}/ses-{session}/sub-{subject}_ses-{session}_recon.json",
+            zip,
+            subject=subjects,
+            session=sessions,
+        ),
+        subject_reports=expand(
+            stage_recon
+            / "qc/sub-{subject}/ses-{session}/sub-{subject}_ses-{session}_report.html",
+            zip,
+            subject=subjects,
+            session=sessions,
+        ),
+    output:
+        html_report=stage_recon / "qc/aggregate_report.html",
+    params:
+        recon_defaults_file="config/recon.yml",
+    log:
+        "logs/aggregate_report/aggregate_report_recon.log",
+    threads: 1
+    resources:
+        mem_mb=4000,
+        runtime=10,
+    script:
+        "scripts/generate_recon_report.py"
+
+
+rule recon_dataset_description:
+    """Write dataset_description.json for the recon derivatives dataset."""
+    output:
+        recon_bids_dir / "dataset_description.json",
+    params:
+        steps=[
+            name
+            for name, on in [
+                ("coil_combine", coil_combine),
+                ("dsamp_combine", dsamp_combine),
+            ]
+            if on
+        ],
+    threads: 1
+    resources:
+        mem_mb=4000,
+        runtime=1,
+    localrule: True
+    run:
+        with open(output[0], "w") as f:
+            json.dump(
+                {
+                    "Name": f"recon_combine_v{RECON_VERSION}",
+                    "BIDSVersion": "1.9.0",
+                    "DatasetType": "derivative",
+                    "GeneratedBy": [
+                        {
+                            "Name": "cfmm2bids recon_combine",
+                            "Version": str(RECON_VERSION),
+                            "Description": "Steps: " + ", ".join(params.steps),
+                        }
+                    ],
+                },
+                f,
+                indent=2,
+            )
+
 
 
 rule clean:

@@ -38,7 +38,7 @@ force_requery: false
 
 
 # ============================================================================
-# 1. QUERY STAGE - Search for DICOM studies
+# 0. QUERY STAGE - Search for DICOM studies
 # ============================================================================
 # Define one or more search specifications to query DICOM studies from CFMM.
 # Each specification can have different query parameters and metadata mappings.
@@ -216,7 +216,7 @@ query_kwargs:
 
 
 # ============================================================================
-# 2. FILTER STAGE - Post-filter queried studies
+# 1. FILTER STAGE - Post-filter queried studies
 # ============================================================================
 # Apply include/exclude rules to filter the queried studies before processing.
 # Uses pandas query syntax for flexible filtering.
@@ -305,7 +305,7 @@ study_filter_specs:
 
 
 # ============================================================================
-# 3. DOWNLOAD STAGE - Download DICOM files from CFMM
+# 2. DOWNLOAD STAGE - Download DICOM files from CFMM
 # ============================================================================
 
 # Additional options to pass to cfmm2tar (OPTIONAL)
@@ -326,7 +326,30 @@ merge_duplicate_studies: false
 
 
 # ============================================================================
-# 4. CONVERT STAGE - Convert DICOM to BIDS format
+# 2b. PREPDICOM STAGE - Split complex Bruker series (OPTIONAL)
+# ============================================================================
+# Prepare the downloaded DICOMs before conversion. Every complex
+# (real/imaginary) Bruker series is split into one series per complex
+# component and double sample (and also per cycle if needed to stay under
+# dcm2niix's limit of 65535 frames). This fixes series dcm2niix (called by
+# heudiconv) fails on (double samples, a CYCLE dimension, or > 65535 frames),
+# and gives all complex data (DWI, MEGRE, ...) the same layout: coils are kept
+# together, and volumes are ordered coil (outer loop), cycle, echo/other,
+# diffusion (inner loop). Required by the recon stage.
+# When true, a tar with the split series replacing the originals is written to
+# stages.prepdicom; tar files with nothing to split are not written, and later
+# stages use the download-stage tar files instead. The tar files are temporary:
+# they are deleted once the convert and metadata stages have read them (use
+# --notemp to keep them). The split DICOMs
+# can be handled with an appropriate heudiconv heuristic (see
+# config_aging_exvivo_15T.yml for a working example).
+# When false, the prepdicom stage is not run.
+# Default: false
+prep_dicom: false
+
+
+# ============================================================================
+# 3. CONVERT STAGE - Convert DICOM to BIDS format
 # ============================================================================
 
 # Path to heudiconv heuristic file (REQUIRED)
@@ -352,7 +375,32 @@ heudiconv_options: '--minmeta --use-enhanced-dicom --no-sanitize-jsons'
 
 
 # ============================================================================
-# 5. FIX STAGE - Post-conversion fixes
+# 3b. METADATA STAGE - Add DICOM metadata to the sidecars (OPTIONAL)
+# ============================================================================
+# Add DICOM header information that dcm2niix does not write, between the
+# convert and fix stages (results in stages.metadata). Each sidecar is matched
+# to its DICOM series by SeriesNumber, so this works with any heuristic, with
+# or without the prepdicom stage. Currently for Bruker enhanced DICOMs only
+# (sidecars from other DICOMs are left unchanged):
+#   - all series: VolumeLoopOrder, VolumeLoopSizes (how the 4th dimension is
+#     built), NumberOfCoils when the coils are separate volumes, and
+#     SourceSeriesNumber / DoubleSampleIndex / CycleIndex for series split by
+#     the prepdicom stage
+#   - *_dwi: .bval/.bvec, plus .bmat and (dtiEpiFreeShapes) .shapeperdir,
+#     .shp*, .freqs, repeated to one entry per volume when needed
+#   - echoes stacked in the volumes (e.g. MEGRE): EchoTimes, NumberOfEchoes
+#   - *_inv-<n>_*_MP2RAGE: MP2RAGE fields of inversion n
+#   - *_TB1DREAM: StimulatedEchoFlipAngle (STEAM preparation flip angle)
+# The non-BIDS side files are added to .bidsignore automatically.
+# A QC report is written to stages.metadata/qc/aggregate_report.html.
+# When false, the fix stage reads the convert output directly.
+# Required by the recon stage.
+# Default: false
+extract_metadata: false
+
+
+# ============================================================================
+# 4. FIX STAGE - Post-conversion fixes
 # ============================================================================
 # Apply fixes to the BIDS dataset after conversion, and are meant to
 # capture any changes you would need to make for bids-compliance, e.g.
@@ -418,15 +466,74 @@ post_convert_fixes:
   #   #   - "dwi/sub-{subject}_ses-{session}_acq-sp2d_dwi.bval"
   #   #   - "dwi/sub-{subject}_ses-{session}_acq-sp2d_dwi.bvec"
 
+  # Example 8: Split a 4D NIfTI into one file per volume
+  #   Each item of volumes names the file of one volume (in volume order):
+  #   its suffix (with any entities to add, put in BIDS order) replaces the
+  #   input's suffix, and json sets fields in its sidecar. per_volume_keys are
+  #   sidecar fields with one value per volume (e.g. written by the metadata
+  #   stage for a 4D MP2RAGE); each output gets its own value.
+  #   Optional loop: split along one volume loop of the sidecar's
+  #   VolumeLoopOrder (written by the metadata stage) and keep the others,
+  #   e.g. complex MT data before coil combination ([COIL, SATTRANS]): volumes
+  #   then lists one file per value of the loop, each keeping all coils for
+  #   the recon stage to combine.
+  # - name: split_mt
+  #   pattern: "anat/*_MTw.nii.gz"
+  #   action: split_volumes
+  #   loop: SATTRANS           # optional
+  #   volumes:
+  #     - suffix: mt-off_MTS
+  #       json: {MagnetizationTransfer: false}
+  #     - suffix: mt-on_MTS
+  #       json: {MagnetizationTransfer: true}
+  # - name: split_mp2rage
+  #   pattern: "anat/*_MP2RAGE.nii.gz"
+  #   action: split_volumes
+  #   per_volume_keys: [InversionTime, FlipAngle]
+  #   volumes:
+  #     - suffix: inv-1_part-mag_MP2RAGE
+  #     - suffix: inv-2_part-mag_MP2RAGE
+
 # Lines to add to the .bidsignore file
 # bidsignore:
 #  -
 
 # ============================================================================
-# 6. GRADCORRECT STAGE - Gradient nonlinearity correction (OPTIONAL)
+# 4b. RECON STAGE - Combine coils and/or double samples (OPTIONAL)
+# ============================================================================
+# Combine coils and/or double samples with custom recon code. Runs on the
+# uncorrected fix-stage data; if gradcorrect is enabled, it is applied to the
+# recon results afterwards. Coil combination always runs first; when both are
+# enabled only the final result is kept.
+# Results are written to <final_bids_dir>/derivatives/recon_combine_v<version>,
+# where the version is RECON_VERSION in workflow/Snakefile. Only reconned
+# series are written there; for anything else, use the main BIDS dataset.
+# QC reports (with the QA figures) are written to stages.recon/qc. The
+# per-session results in stages.recon/bids-staging are temporary (deleted once
+# copied to the derivatives folder; use --notemp to keep them).
+# coil_combine: combines the coils of complex series with separate coils.
+#   Coils listed as birdcage coils are combined with combinetype=1, any other
+#   coil with combinetype=2. The list of birdcage coils ("birdcage_coils"), the
+#   Kaiser window beta for sensitivity estimation ("beta_val") and other recon
+#   defaults are in config/recon.yml; any option set here overrides them.
+# dsamp_combine: combines the double samples of complex series (same
+#   SourceSeriesNumber, ordered by DoubleSampleIndex) with combinetype=3. The
+#   coils must already be combined (use coil_combine as well for data with
+#   separate coils). The heuristic must give each double sample its own file
+#   with {item}, as run-{item:01d} or acq-<label>DS{item:01d}; the combined
+#   file drops it again (true runs are numbered run-1, run-2, ...).
+# Requires prep_dicom: true and extract_metadata: true.
+# Default: both false (recon stage not run)
+recon:
+  coil_combine: false
+  dsamp_combine: false
+
+# ============================================================================
+# 5. GRADCORRECT STAGE - Gradient nonlinearity correction (OPTIONAL)
 # ============================================================================
 # Apply gradient nonlinearity correction using the gradcorrect BIDS app.
-# When enabled, this stage runs after the fix stage and the corrected
+# When enabled, this is the last stage: it runs after the fix stage (and is
+# also applied to the recon results, if recon is enabled), and the corrected
 # subject/session directories are used for the final BIDS assembly.
 # Requires Singularity/Apptainer to run the container; pass
 # --use-singularity (or --use-apptainer) to Snakemake when running.
@@ -459,8 +566,11 @@ stages:
   query: "results/0_query"        # Query results (studies.tsv)
   filter: "results/1_filter"      # Filtered studies (studies_filtered.tsv)
   download: "results/2_download"  # Downloaded DICOMs
+  prepdicom: "results/2b_prepdicom" # Tar files with complex series split (prep_dicom)
   convert: "results/3_convert"    # Initial BIDS conversion + QC reports
+  metadata: "results/3b_metadata" # Sidecars with extra DICOM metadata (extract_metadata)
   fix: "results/4_fix"            # Fixed BIDS dataset
+  recon: "results/4b_recon"       # Coil/double-sample combined data (recon stage)
   gradcorr: "results/5_gradcorr"  # Gradient nonlinearity corrected BIDS dataset
 
 # Centralized download cache (OPTIONAL)
