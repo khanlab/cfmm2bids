@@ -13,6 +13,7 @@ from lib.dicom_metadata import (
     add_session_metadata,
     get_array,
     parse_method,
+    pulse_flip_angle,
 )
 from lib.tests.test_split_dicom import (
     COIL,
@@ -225,6 +226,47 @@ def test_mp2rage_4d_then_split_volumes(tmp_path):
     assert inv2["InversionTime"] == 2.7 and inv2["FlipAngle"] == 6
     assert inv2["RepetitionTimePreparation"] == 6
     assert "VolumeLoopSizes" not in inv2 and "VolumeLoopOrder" not in inv2
+
+
+DREAM_METHOD = """##$SteamPulse=(1.0800000000000001, 5000, 60, No, 3, 5400, 0.1794,
+0.1794, 0, 50, 0.3157, <hermite.exc>)
+##$PVM_FrqRef=( 8 )
+650.24 650.24 650.24 650.24 650.24 650.24 650.24 650.24
+"""
+
+
+def test_pulse_flip_angle():
+    method = parse_method(DREAM_METHOD.splitlines())
+    assert pulse_flip_angle(method, "SteamPulse") == 60
+    assert pulse_flip_angle(method, "ExcPulse1") is None
+    assert pulse_flip_angle({"SteamPulse": "(1, 2)"}, "SteamPulse") is None
+
+
+def test_dream_stimulated_echo_flip_angle(tmp_path):
+    download_dir = make_tar(
+        tmp_path,
+        {
+            70002: ([(SLICE, 3)], DREAM_METHOD),
+            70001: ([(SLICE, 3)], DREAM_METHOD),
+            80002: ([(SLICE, 3)], "##$PVM_FrqRef=( 1 )\n650.24\n"),
+        },
+    )
+    session = tmp_path / "bids"
+    raw = make_sidecar(session, "sub-1_acq-dream_TB1DREAM", 70002, n_vols=1)
+    b1map = make_sidecar(session, "sub-1_acq-dream_TB1map", 70001, n_vols=1)
+    no_pulse = make_sidecar(session, "sub-1_acq-dream_flip-2_TB1DREAM", 80002, 1)
+    qc = add_session_metadata(session, list(download_dir.glob("*.tar")))
+    assert (
+        json.loads(raw.with_suffix(".json").read_text())["StimulatedEchoFlipAngle"]
+        == 60
+    )
+    assert "StimulatedEchoFlipAngle" not in json.loads(
+        b1map.with_suffix(".json").read_text()
+    )
+    assert "StimulatedEchoFlipAngle" not in json.loads(
+        no_pulse.with_suffix(".json").read_text()
+    )
+    assert "SteamPulse flip angle" in json.dumps(qc)
 
 
 def test_mp2rage_split_by_heuristic(tmp_path):

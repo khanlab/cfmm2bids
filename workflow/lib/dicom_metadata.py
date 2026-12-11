@@ -19,6 +19,8 @@ For a Bruker enhanced series:
 - *_inv-<n>_*_MP2RAGE: the MP2RAGE fields of inversion n; *_MP2RAGE without
   inv (both inversions in one 4D file): InversionTime and FlipAngle per
   inversion, for the split_volumes fix
+- *_TB1DREAM: StimulatedEchoFlipAngle, the flip angle of the STEAM
+  preparation pulses (SteamPulse); FlipAngle (from dcm2niix) is the readout's
 
 BIDSIGNORE lists the side files written here that are not BIDS.
 """
@@ -526,6 +528,16 @@ def mp2rage_fields(method: dict, inv_index: int | None) -> tuple[dict, list]:
     return fields, [k for k, v in values.items() if v is None]
 
 
+def pulse_flip_angle(method: dict, key: str) -> float | None:
+    """Flip angle of a Bruker pulse struct parameter, e.g. SteamPulse =
+    (length, bandwidth, flip angle, ...), or None when missing."""
+    fields = str(method.get(key, "")).strip().lstrip("(").split(",")
+    try:
+        return float(fields[2])
+    except (IndexError, ValueError):
+        return None
+
+
 # ── One session ──────────────────────────────────────────────────────────────
 
 
@@ -611,6 +623,14 @@ def add_series_metadata(json_path: Path, headers: list, series_number: int) -> d
         updates.update(fields)
         if missing:
             warn(f"MP2RAGE fields missing from the Bruker method: {missing}")
+
+    # DREAM B1 mapping: flip angle of the STEAM preparation
+    if suffix == "TB1DREAM" and method:
+        ste_flip = pulse_flip_angle(method, "SteamPulse")
+        if ste_flip is None:
+            warn("TB1DREAM without a SteamPulse flip angle in the Bruker method")
+        else:
+            updates["StimulatedEchoFlipAngle"] = ste_flip
 
     sidecar.update(updates)
     json_path.write_text(json.dumps(sidecar, indent=2))

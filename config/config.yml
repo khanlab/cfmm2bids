@@ -390,6 +390,7 @@ heudiconv_options: '--minmeta --use-enhanced-dicom --no-sanitize-jsons'
 #     .shp*, .freqs, repeated to one entry per volume when needed
 #   - echoes stacked in the volumes (e.g. MEGRE): EchoTimes, NumberOfEchoes
 #   - *_inv-<n>_*_MP2RAGE: MP2RAGE fields of inversion n
+#   - *_TB1DREAM: StimulatedEchoFlipAngle (STEAM preparation flip angle)
 # The non-BIDS side files are added to .bidsignore automatically.
 # A QC report is written to stages.metadata/qc/aggregate_report.html.
 # When false, the fix stage reads the convert output directly.
