@@ -338,7 +338,7 @@ rule cfmm2tar_by_uid:
         "logs/download_by_uid/{uid}.log",
     threads: 1
     resources:
-        mem_mb=4000,
+        mem_mb=12000,
         runtime=60,
     shell:
         "cfmm2tar -c {params.creds_file} {params.cfmm2tar_download_options} {params.uid} {output.dicoms_dir} &> {log}"

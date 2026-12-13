@@ -35,7 +35,7 @@ def main():
     """Main entry point for the script."""
     try:
         with tempfile.TemporaryDirectory(
-            prefix="bids_", suffix="_temp", dir="/tmp"
+            prefix="bids_", suffix="_temp", dir=None
         ) as tmpdirname:
             # Create bids-temp directory for processing
             logger.info(f"Using temp directory: {tmpdirname}")

@@ -45,7 +45,7 @@ search_specs:
   - dicom_query:
       study_description: "Baron^MAM"
       study_date: '20260804-20260804' # first subect on 20260804 '
-      patient_name: "BLM1" # TODO: change. For now just one subject for testing
+      #patient_name: "BLM1" # with this commented out all patients/subjects are included (aside from exclude filter below)
     metadata_mappings:
       subject:
         source: PatientName
