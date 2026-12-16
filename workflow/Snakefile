@@ -49,6 +49,12 @@ stage_before_fix = stage_metadata if extract_metadata else stage_convert
 # Centralized download cache
 download_cache = Path(config.get("download_cache", "results/download_cache"))
 
+# Limit on concurrent cfmm2tar downloads. Parallel downloads of large studies
+# have dropped their PACS connection and left truncated tar files.
+# A --resources download_num=N on the command line takes precedence.
+if "download_num" not in workflow.global_resources:
+    workflow.register_resource("download_num", int(config.get("download_num", 1)))
+
 final_bids_dir = Path(config.get("final_bids_dir", "bids"))
 
 # Recon stage settings (combine coils and/or double samples)
@@ -340,6 +346,7 @@ rule cfmm2tar_by_uid:
     resources:
         mem_mb=12000,
         runtime=60,
+        download_num=1,
     shell:
         "cfmm2tar -c {params.creds_file} {params.cfmm2tar_download_options} {params.uid} {output.dicoms_dir} &> {log}"
 

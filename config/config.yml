@@ -314,6 +314,11 @@ study_filter_specs:
 #   (empty string for no options)
 cfmm2tar_download_options: '--skip-derived'
 
+# Maximum number of cfmm2tar downloads to run simultaneously (OPTIONAL, default: 1)
+# Running several large downloads in parallel has dropped the connection to the server
+#  and left truncated tar files. Overridden by --resources download_num=N.
+download_num: 1
+
 # Merge duplicate studies (OPTIONAL, default: false)
 # If true, multiple studies matching the same subject/session will be merged
 #  into the same subject/session when converted.

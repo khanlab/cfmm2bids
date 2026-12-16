@@ -57,7 +57,7 @@ search_specs:
 study_filter_specs:
   include: []
   exclude: 
-    - subject.str.contains('Ex_') # Exclude exvivo scans
+    - subject.str.contains('Ex') # Exclude exvivo scans
 
 # ── Bids ignore ───────────────────────────────────────────────────────────────
 bidsignore:

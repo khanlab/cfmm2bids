@@ -44,7 +44,7 @@ heudiconv_options: "--minmeta --use-enhanced-dicom"
 search_specs:
   - dicom_query:
       study_description: "Baron^MAM"
-      study_date: '20261122-20261124' # first subect on 20261123 '
+      study_date: '20261122-' # first subect on 20261123 '
     metadata_mappings:
       subject:
         source: PatientName
@@ -54,7 +54,8 @@ search_specs:
 
 # ── Filtres post-query ────────────────────────────────────────────────────────
 study_filter_specs:
-  include: []
+  include: 
+    - subject.str.contains('Ex')
   exclude: []
 
 # ── Bids ignore ───────────────────────────────────────────────────────────────
