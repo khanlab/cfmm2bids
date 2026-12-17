@@ -14,14 +14,14 @@ A Snakemake workflow for converting CFMM DICOM data to BIDS format using heudico
 
 ## Workflow Stages
 
-The workflow is organized into 5 main processing stages (plus optional gradcorrect) and a final copy stage, each producing intermediate outputs:
+The workflow is organized into 5 main processing stages (query, filter, download, convert, fix), the optional prepdicom, metadata, recon and gradcorrect stages, and a final copy stage. Stages are numbered like their folders in `results/` (e.g. `4b_recon`); a `b` stage is optional and runs after the stage with the same number:
 
 **Note on BIDS staging:** The convert and fix stages use a two-step assembly process:
 1. Individual subject/session data is first written to `bids-staging/sub-*/ses-*/` directories
 2. All requested subjects are then assembled into a single `bids/` directory
 This ensures the BIDS dataset is always clean and matches the requested subjects, making it easier to add/remove subjects without leftover files.
 
-### 1. Query Stage (`results/0_query`)
+### 0. Query Stage (`results/0_query`)
 Queries DICOM studies from CFMM using search specifications defined in `config/config.yaml`. Features include:
 - Multiple search specifications with different query parameters
 - Flexible metadata mapping (e.g., extract subject/session from PatientID, StudyDate)
@@ -33,14 +33,14 @@ Queries DICOM studies from CFMM using search specifications defined in `config/c
 
 Output: `studies.tsv` - Complete list of matched studies
 
-### 2. Filter Stage (`results/1_filter`)
+### 1. Filter Stage (`results/1_filter`)
 Post-filters the queried studies based on include/exclude rules. Features include:
 - Include/exclude filters using pandas query syntax
 - Optional `--config head=N` to process only first N subjects for testing
 
 Output: `studies_filtered.tsv` - Filtered list of studies to process
 
-### 3. Download Stage (`results/2_download`)
+### 2. Download Stage (`results/2_download`)
 Downloads DICOM studies from CFMM using `cfmm2tar`. The workflow uses a centralized download cache to avoid re-downloading the same data:
 
 - **Download Cache** (`results/download_cache` by default): Downloaded tar files are stored here, indexed by `StudyInstanceUID`
@@ -50,11 +50,25 @@ This two-tier structure ensures that:
 - If the same study (UID) is needed for multiple subject/session combinations, it's only downloaded once
 - When `merge_duplicate_studies: true` is enabled, multiple studies for the same subject/session are linked as separate tar files in the subject/session directory
 
-Output: 
+Output:
 - `download_cache/{StudyInstanceUID}/` - Cached tar archives indexed by UID
 - `dicoms/sub-*/ses-*/` - Subject/session directories with symlinks to cached tar files
 
-### 4. Convert Stage (`results/3_convert`)
+### 2b. Prepdicom Stage (`results/2b_prepdicom`) (optional)
+Splits complex series in the DICOM tar files before conversion. This is controlled by `prep_dicom` in the config (default: `false`):
+
+- `prep_dicom: true`: every series in the downloaded tar is checked (header only), and every complex (real/imaginary) Bruker series is split. This gives all complex data (DWI, MEGRE, ...) the same layout, and fixes series that dcm2niix (called by heudiconv) cannot convert:
+  - series with double samples (dcm2niix fails with "No valid DICOM images were found")
+  - series with more than 65535 frames in total, i.e. slices × all higher dimensions, across all files of the series (dcm2niix fails with "Too many slices to track dimensions")
+  - series with a CYCLE dimension (Bruker stores the cycle number in `TemporalPositionIndex`, which dcm2niix takes as the number of volumes, so coils and diffusion directions end up stacked in the slice dimension)
+
+  Each complex series is split into one series per complex component and double sample, keeping coils together. If a file would still have more than 65535 frames, it is also split by cycle; if that is still not enough, the stage fails with an error. In each split file the volumes are ordered with coil as the outer loop, then cycle, then echo (or any other dimension), then diffusion as the inner loop, and `TemporalPositionIndex` is set to the volume number so dcm2niix gets the volume count right. A new tar of the same name is written to `dicoms/sub-*/ses-*/` with the split files in place of the originals. Tar files with nothing to split are not written: the convert and metadata stages use the prepdicom-stage tar file when there is one, and the downloaded one otherwise. Each split file records its original series number and its double sample (and cycle) index in a private DICOM block (group 0011, creator `cfmm2bids split_dicom`), which the metadata stage writes to the sidecars. The splitting code is in `workflow/lib/split_dicom.py`, which can also be run on its own: `python workflow/lib/split_dicom.py <input_dir> <output_dir>`.
+- `prep_dicom: false`: the prepdicom stage is not run, and later stages read the download-stage tar files directly
+
+Outputs:
+- `dicoms/sub-*/ses-*/` - Tar files with complex series split, with the same names as the downloaded ones. Only tar files that had something to split are written; for the others, the later stages read the downloaded tar file. This is a temporary output: it is deleted once the convert and metadata stages have read it, and made again only when one of them has to rerun. Rerunning the metadata stage alone therefore also reruns this stage and the convert stage. To keep the files, run with `--notemp`.
+
+### 3. Convert Stage (`results/3_convert`)
 Converts DICOMs to BIDS format using heudiconv and generates QC reports. Features include:
 - BIDS conversion with heudiconv and custom heuristic
 - Automatic handling of duplicate studies (when `merge_duplicate_studies: true`):
@@ -72,12 +86,28 @@ Outputs:
 - `qc/bids_validator.json` - BIDS validation results
 - `qc/aggregate_report.html` - Aggregate QC report for all sessions
 
-### 5. Fix Stage (`results/4_fix`)
+### 3b. Metadata Stage (`results/3b_metadata`) (optional)
+Adds DICOM header information that dcm2niix does not write. This is controlled by `extract_metadata` in the config (default: `false`; when false, the fix stage reads the convert output directly). Each sidecar is matched to its DICOM series by the `SeriesNumber` dcm2niix writes in it, so this does not depend on the heuristic's file names, and works with or without the prepdicom stage (it reads the same tar files heudiconv converted). Currently only Bruker enhanced DICOMs are handled; sidecars from other DICOMs are left unchanged:
+- all series: `VolumeLoopOrder` and `VolumeLoopSizes` (the loops that make up the 4th dimension, outer to inner), `NumberOfCoils` when the coils are stored as separate volumes (it is left out when the file holds no separate coil images, e.g. coils already combined by the scanner), plus `SourceSeriesNumber`, and `DoubleSampleIndex` / `CycleIndex` for series split by the prepdicom stage
+- `*_dwi`: `.bval`/`.bvec` (from the b-matrices, with b0 volumes added), `.bmat`, and for dtiEpiFreeShapes `.shapeperdir`, `.shp*` and `.freqs`; repeated to one entry per volume when the volumes hold more than the diffusion directions (e.g. coils)
+- data with echoes stacked in the volumes (e.g. MEGRE): `EchoTimes`, `NumberOfEchoes`
+- `*_inv-<n>_*_MP2RAGE`: the BIDS MP2RAGE fields of inversion n; `*_MP2RAGE` without `inv` (both inversions in one 4D file): the same fields, with `InversionTime` and `FlipAngle` listing one value per inversion, for the `split_volumes` fix to split
+- `*_TB1DREAM`: `StimulatedEchoFlipAngle`, the flip angle of the DREAM STEAM preparation pulses (Bruker `SteamPulse`); `FlipAngle`, from dcm2niix, is the readout flip angle
+
+The non-BIDS side files are added to `.bidsignore` automatically. The stage fails when only some of the double samples of a series were converted: the prepdicom stage splits each double sample into its own series, and when the heuristic gives them the same file name, each one overwrites the previous one. Include `{item}` in the template of such keys so each double sample gets its own file, as the run entity (e.g. `_dir-PA_run-{item:01d}_part-real_dwi`) or at the end of the acq label (e.g. `acq-dtiDS{item:01d}`); the recon stage removes it again when combining the double samples. The code is in `workflow/lib/dicom_metadata.py`. Files that need splitting (e.g. MT off/on or MP2RAGE inversions in one 4D file) are split in the fix stage with `split_volumes`, after this stage has described the whole series. Complex Bruker data needs `prep_dicom: true`, so that the real and imaginary parts are separate series the heuristic can name (`part-real` / `part-imag`).
+
+Outputs:
+- `bids-staging/sub-*/ses-*/` - Converted data with the added metadata (NIfTI files are hard-linked to the convert stage when possible)
+- `qc/sub-*/ses-*/sub-*_ses-*_metadata.json` - What was added to each sidecar, with warnings
+- `qc/aggregate_report.html` - QC report, with a warning box listing every sidecar that needs attention
+
+### 4. Fix Stage (`results/4_fix`)
 Applies post-conversion fixes to the BIDS dataset. Available fix actions:
 - **remove**: Remove files matching a pattern (e.g., unwanted fieldmaps)
 - **update_json**: Update JSON sidecar metadata (e.g., add PhaseEncodingDirection)
 - **fix_orientation**: Reorient NIfTI files to canonical RAS+ orientation
 - **gen_mp2rage_uni_den**: Generate a noise-robust MP2RAGE UNI-DEN T1w image from UNI, INV1, and INV2
+- **split_volumes**: Split a 4D NIfTI into one file per volume, each with its own name and sidecar fields (e.g. MT off/on, MP2RAGE inversions). With `loop`, split along one volume loop of the sidecar's `VolumeLoopOrder` (from the metadata stage) and keep the other loops, e.g. complex MT data before coil combination, where each output keeps all coils for the recon stage to combine. The stored values and their scaling are kept exactly
 
 Outputs:
 - `bids-staging/sub-*/ses-*/` - Intermediate fixed BIDS data per subject/session
@@ -86,13 +116,43 @@ Outputs:
 - `qc/bids_validator.json` - Post-fix BIDS validation results
 - `qc/aggregate_report.html` - Aggregate QC report including fix provenance
 
-### 6. Gradcorrect Stage (`results/5_gradcorr`) (optional)
+### 4b. Recon Stage (`results/4b_recon`) (optional)
+Combines coils and/or double samples with custom recon code. Enabled in the config with:
+
+```yaml
+recon:
+  coil_combine: true    # default: false
+  dsamp_combine: true   # default: false
+```
+
+The recon stage requires `prep_dicom: true` and `extract_metadata: true` (the workflow stops with an error otherwise), so that all complex data have coils as the outer volume loop, and the sidecars describe the volume loops. It runs per subject/session on the uncorrected fix-stage data. When gradcorrect is enabled, it is then applied to the recon results (written to `results/5_gradcorr/recon/bids-staging/`), and those are what go to the derivatives dataset. Coil combination always runs before double-sample combination; when both are enabled, only the final result (after both) is kept. The recon code is in `workflow/scripts/recon_combine.py`.
+
+Only reconned series are written: anything in the derivatives dataset has been reconned, and sessions with nothing to recon are left out. For other data, use the main BIDS dataset.
+
+Defaults for the recon options are in `config/recon.yml`; any option under `recon:` in your config overrides them.
+
+**Coil combination** (`coil_combine`) uses `workflow/lib/rcvr_coil_combine.py`. A series is combined when its JSON sidecar shows separate coils, with coil as the outer volume loop (`NumberOfCoils`, `VolumeLoopOrder` and `VolumeLoopSizes`, written by the metadata stage), and both its `part-real` and `part-imag` files exist. Coils named in `birdcage_coils` in `config/recon.yml` (matched against `CoilString` in the sidecar) are combined as birdcage coils, whose two channels are in quadrature (combinetype 1); any other coil has its receiver sensitivities estimated from the data (combinetype 2), smoothed with a Kaiser window in k-space whose `beta_val` (default 30) is also set in `config/recon.yml`. 2D or 3D processing comes from `MRAcquisitionType`. The combined data are written as float32 `part-real`/`part-imag` files, normalized to the noise standard deviation by prewhitening. The sidecar records the combination (`CoilCombination`, with `NumberOfCoilsCombined`) and loses `NumberOfCoils`, and per-volume DWI files (`.bval`, `.bvec`, `.bmat`, `.shapeperdir`, `.freqs`) are trimmed to one coil's worth of volumes.
+
+**Double-sample combination** (`dsamp_combine`) combines the double samples of a series, using `combine_coils` in `workflow/lib/rcvr_coil_combine.py` with combinetype 3 (the double samples are treated like coils: their sensitivities are estimated from the data, without prewhitening). The double samples of a series are the `part-real`/`part-imag` files in the same folder with the same `SourceSeriesNumber`, ordered by `DoubleSampleIndex`; both fields are written by the metadata stage from the prepdicom stage's private DICOM block, so file names do not matter. The coils must already be combined (no `NumberOfCoils` above 1 in the sidecar), so a series with separate coils needs `coil_combine: true` as well. The result keeps the first double sample's sidecar and per-volume DWI files, and its name, without what tells the double samples apart: the `run` entity (`dir-PA_run-1` / `dir-PA_run-2` become `dir-PA`) and/or a trailing `DS<n>` in the `acq` label (`acq-dtiDS1` becomes `acq-dti`; `acq-DS1` is dropped entirely). True runs (separate DICOM series, told apart by `SourceSeriesNumber`) that would then get the same name are numbered `run-1`, `run-2`, ... in order of `AcquisitionTime`, in their BIDS position. So with `run-{item:01d}` in the heuristic, two true runs of two double samples (`run-1` to `run-4`) give `run-1` and `run-2`. If the names differ in any other way, the first double sample's name is kept, with a warning in the QC report; a warning is also given when the double samples of a series have different `AcquisitionTime`. The sidecar loses `DoubleSampleIndex` and records the combination in `DoubleSampleCombination` (`CombineType`, `NumberOfSamplesCombined`, and the `SeriesNumbers` of the double samples). Series with separate coils, or double samples with different volume loops, are skipped and reported in the QC; when coil combination also ran, those series are kept coil-combined only. A series with only one double sample makes the job fail (see the metadata stage).
+
+Outputs:
+- `bids-staging/sub-*/ses-*/` - Recon results per subject/session (intermediate). This is a temporary output: it is deleted once copied to the derivatives folder (or gradient corrected). To keep it for debugging, run with `--notemp`.
+- `qc/sub-*/ses-*/sub-*_ses-*_report.html` - Recon QC report per session, with a table per step (coils, double samples) and the QA figure of each combined series
+- `qc/aggregate_report.html` - Links to all session reports, with a warning box listing series that were skipped, and coils not in the birdcage coil list. A series that should combine (e.g. separate coils, coil as the outer loop, both parts present) but then fails makes the job fail. Only add a coil to `birdcage_coils` in `config/recon.yml` if it really is a birdcage coil.
+- `<final_bids_dir>/derivatives/recon_combine_v<version>/` - Final recon derivatives dataset (gradient corrected if gradcorrect is enabled), with its own `dataset_description.json`. The version is set by `RECON_VERSION` in `workflow/Snakefile`, and is increased when the recon algorithms change so that results from different versions are kept apart.
+
+The `recon` target rule runs everything up to and including this stage.
+
+
+### 5. Gradcorrect Stage (`results/5_gradcorr`) (optional)
 Applies gradient nonlinearity correction using the [gradcorrect BIDS app](https://github.com/khanlab/gradcorrect).
 Enabled via the `gradcorrect.enable: true` config option. Requires Singularity/Apptainer and a
 gradient coefficient file (`gradcorrect.grad_coeff_file`).
 
 When enabled, the corrected per-subject/session directories replace the fix-stage directories
 as input for the final BIDS assembly.
+If the recon stage is also enabled, gradcorrect is applied to the recon results as well
+(see above).
 
 Outputs:
 - `bids-staging/sub-*/ses-*/` - Gradient-corrected BIDS data per subject/session
@@ -107,8 +167,7 @@ This is useful because:
 
 The uncorrected dataset is written to `final_bids_uncorr_dir` (default: `bids_uncorr`).
 
-
-### 8. Final Stage (`bids/`)
+### 6. Final Stage (`bids/`)
 Copies the validated and fixed BIDS dataset to the final output directory.
 When gradcorrect is enabled, gradient-corrected data is used. If `gradcorrect.create_bids_uncorr`
 is also enabled, the uncorrected data is additionally copied to `bids_uncorr/` (or the path set
@@ -304,7 +363,7 @@ The workflow includes several heuristic files for different scanner configuratio
   - BOLD fMRI (multiband, psf-dico)
   - Field mapping (EPI-PA, GRE)
   - **DIS2D/DIS3D distortion-corrected reconstructions** - Improved detection that robustly identifies distortion-corrected images regardless of their position in the DICOM image_type metadata
-  
+
 - **`heuristics/trident_15T.py`**: Trident 15T scanner-specific heuristic
 - **`heuristics/Menon_CogMSv2.py`**: CogMS study-specific heuristic
 
@@ -317,13 +376,13 @@ post_convert_fixes:
   - name: remove_fieldmaps
     pattern: "fmap/*dir-AP*"
     action: remove
-    
+
   - name: add_phase_encoding
     pattern: "func/*bold.json"
     action: update_json
     updates:
       PhaseEncodingDirection: "j-"
-      
+
   - name: reorient_nifti
     pattern: "anat/*T1w.nii.gz"
     action: fix_orientation
@@ -333,6 +392,24 @@ post_convert_fixes:
     action: gen_mp2rage_uni_den
     multiplying_factor: 6   # optional, default 6 (range 1-10)
     output_acq: MP2RAGEpostproc  # optional, controls acq- entity in output filename
+
+  - name: split_mt
+    pattern: "anat/*_MTw.nii.gz"
+    action: split_volumes
+    loop: SATTRANS           # optional: split along this volume loop, keep the others (e.g. COIL)
+    volumes:                 # in volume order (or loop order, with loop)
+      - suffix: mt-off_MTS   # replaces the input's suffix (entities put in BIDS order)
+        json: {MagnetizationTransfer: false}
+      - suffix: mt-on_MTS
+        json: {MagnetizationTransfer: true}
+
+  - name: split_mp2rage
+    pattern: "anat/*_MP2RAGE.nii.gz"
+    action: split_volumes
+    per_volume_keys: [InversionTime, FlipAngle]  # one value per volume in the sidecar
+    volumes:
+      - suffix: inv-1_part-mag_MP2RAGE
+      - suffix: inv-2_part-mag_MP2RAGE
 
   - name: import_offline_sp2d
     action: copy_from_path
@@ -374,6 +451,8 @@ external files via `@register_fix(..., inputs=resolver)`, where
 ### Other Options
 - `final_bids_dir`: Final output directory (default: `bids`)
 - `stages`: Customize intermediate stage directories
+- `prep_dicom`: Prepare DICOMs before conversion (default: `false`); see the Prepdicom Stage section
+- `extract_metadata`: Add DICOM metadata to the sidecars after conversion (default: `false`); see the Metadata Stage section
 
 ## Usage
 
@@ -391,13 +470,13 @@ external files via `@register_fix(..., inputs=resolver)`, where
    pixi install
    ```
 4. Configure your search specifications by editing the `config/config.yaml`
-   
+
    **Note:** Example configurations are available:
    - `config/config_trident15T.yml` - Trident 15T scanner setup
    - `config/config_cogms.yml` - CogMS study setup
-   
+
    You can use these as starting points or use the template in `config/config.yaml`.
-   
+
    To use one of the example configs directly:
    ```bash
    pixi run snakemake --configfile config/config_trident15T.yml --dry-run
@@ -409,32 +488,32 @@ external files via `@register_fix(..., inputs=resolver)`, where
    ```
 
 6. Run specific workflow stages or the full workflow:
-   
+
    **Run all stages (query → filter → download → convert → fix → final)**:
    ```bash
    pixi run snakemake --cores all
    ```
-   
+
    **Run only download stage**:
    ```bash
    pixi run snakemake download --cores all
    ```
-   
+
    **Run only convert stage** (includes QC reports):
    ```bash
    pixi run snakemake convert --cores all
    ```
-   
+
    **Run only fix stage**:
    ```bash
    pixi run snakemake fix --cores all
    ```
-   
+
    **Process only the first subject** (useful for testing):
    ```bash
    pixi run snakemake --config head=1 --cores all
    ```
-   
+
    **Process only first N subjects** (e.g., first 3):
    ```bash
    pixi run snakemake -C head=3 --cores all
@@ -443,7 +522,7 @@ external files via `@register_fix(..., inputs=resolver)`, where
 7. Run the workflow on a SLURM cluster:
    ```bash
    pixi run snakemake --executor slurm --jobs 10
-   ```   
+   ```
 
 ## Output Directory Structure
 
@@ -465,6 +544,9 @@ results/
 ├── 2_download/
 │   └── dicoms/
 │       └── sub-*/ses-*/                         # Downloaded DICOM tar files
+├── 2b_prepdicom/                                # Only with prep_dicom: true (temporary)
+│   └── dicoms/
+│       └── sub-*/ses-*/                         # Tar files with complex series split
 ├── 3_convert/
 │   ├── bids-staging/
 │   │   ├── dataset_description.json            # BIDS dataset metadata
@@ -481,6 +563,11 @@ results/
 │       │   └── sub-*_ses-*_report.html        # Individual subject/session report
 │       ├── bids_validator.json                # BIDS validation results
 │       └── aggregate_report.html              # Aggregate QC report
+├── 3b_metadata/                                # Only with extract_metadata: true
+│   ├── bids-staging/sub-*/ses-*/               # Converted data with added DICOM metadata
+│   └── qc/
+│       ├── sub-*/ses-*/sub-*_ses-*_metadata.json  # What was added to each sidecar
+│       └── aggregate_report.html              # Metadata QC report
 └── 4_fix/
     ├── bids-staging/
     │   ├── dataset_description.json            # BIDS dataset metadata
@@ -538,8 +625,11 @@ The workflow provides several target rules for running specific stages:
 - `all` (default): Run all stages from query to final BIDS output
 - `head`: Process only the first subject (useful for testing)
 - `download`: Run only query, filter, and download stages
+- `prepdicom`: Run through the prepdicom stage (query, filter, download, and the DICOM splitting when `prep_dicom` is enabled; otherwise the same as `download`). Its output is temporary and deleted at the end of the run; add `--notemp` to keep it
 - `convert`: Run through convert stage (includes download, conversion, and QC)
+- `metadata`: Run through the metadata stage (when `extract_metadata` is enabled)
 - `fix`: Run through fix stage (includes all above plus post-conversion fixes)
+- `recon`: Run the recon stage (when `recon.coil_combine` or `recon.dsamp_combine` is enabled)
 
 Example usage:
 ```bash
@@ -575,7 +665,7 @@ pytest workflow/lib/tests/test_integration.py -v
 - **Unit tests** (`test_bids_fixes.py`): Test individual functions in the bids_fixes module
 - **Integration tests** (`test_integration.py`): Test the complete Snakemake workflow using dry-run mode
 - **Test fixtures** (`workflow/lib/tests/fixtures/`): Sample data for testing
-  - `sample_studies.tsv`: Mock query results 
+  - `sample_studies.tsv`: Mock query results
   - `test_config.yml`: Test configuration file
 
 ### Integration Testing Approach

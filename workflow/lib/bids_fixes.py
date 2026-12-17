@@ -9,6 +9,7 @@ They are auto-registered via the @register_fix decorator.
 import hashlib
 import json
 import logging
+import math
 import re
 import shutil
 from collections.abc import Callable
@@ -18,6 +19,8 @@ from typing import Any, Literal
 
 import nibabel as nib
 import numpy as np
+
+from . import utils
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +158,36 @@ def update_json(path: Path, spec: dict) -> bool:
     with open(path) as f:
         data = json.load(f)
     data.update(updates)
+    with open(path, "w") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+    return True
+
+
+@register_fix("rename_json_keys")
+def rename_json_keys(path: Path, spec: dict) -> bool:
+    """Rename keys in a JSON sidecar according to a `rename` mapping.
+
+    For each ``old: new`` pair in ``rename``, when ``old`` is present its
+    value is moved to ``new`` (overwriting ``new`` if already present) and
+    ``old`` is removed.  Pairs whose ``old`` key is absent are skipped, so the
+    fix is idempotent.  Returns ``True`` only when at least one key was
+    actually renamed.
+    """
+    if path.suffix != ".json":
+        return False
+    rename = spec.get("rename", {})
+    if not rename:
+        return False
+    with open(path) as f:
+        data = json.load(f)
+    changed = False
+    for old, new in rename.items():
+        if old in data:
+            data[new] = data.pop(old)
+            changed = True
+    if not changed:
+        return False
     with open(path, "w") as f:
         json.dump(data, f, indent=2)
         f.write("\n")
@@ -314,6 +347,108 @@ def copy_from_path(session_dir: Path, spec: dict) -> int:
         logger.info(f"copy_from_path: copied {src_path} -> {dst_path}")
 
     return len(operations)
+
+
+@register_fix("regenerate_scans_tsv")
+def regenerate_scans_tsv(path: Path, spec: dict) -> bool:
+    """Rebuild a ``*_scans.tsv`` so its ``filename`` column matches the files
+    actually present after all renaming/splitting fixes.
+
+    ``path`` is the existing (heudiconv-generated) ``*_scans.tsv``.  Its rows
+    still point at pre-rename filenames, but their ``acq_time`` values are the
+    only record of acquisition order and timing, so they are harvested and
+    re-attached to the current files by matching each file's sidecar
+    ``AcquisitionTime`` (time-of-day) against the original ``acq_time``.
+
+    Every imaging file (``*.nii`` / ``*.nii.gz``) under the session directory
+    is listed once, sorted by ``acq_time`` (row order = acquisition order).
+    Files with no matchable acquisition time (e.g. derived images) get
+    ``acq_time`` = ``n/a`` and sort last.  The path convention (session- vs
+    subject-relative) is inherited from the original file.
+
+    Spec fields
+    -----------
+    datatypes : list[str], optional
+        Restrict listed files to these datatype folders (e.g. ``["anat",
+        "dwi"]``).  Defaults to every datatype folder found.
+    """
+    if not path.name.endswith("_scans.tsv"):
+        return False
+
+    session_dir = path.parent
+
+    def time_of_day(value: str) -> str:
+        """HH:MM:SS from 'YYYY-MM-DDThh:mm:ss[.ffffff]' or 'hh:mm:ss[.ffffff]'."""
+        s = value.strip()
+        if not s or s == "n/a":
+            return ""
+        if "T" in s:
+            s = s.split("T", 1)[1]
+        return s.split(".", 1)[0][:8]
+
+    # 1. Harvest acq_time (keyed by time-of-day) and detect path convention.
+    time_to_acqtime: dict[str, str] = {}
+    subject_relative = False
+    lines = path.read_text().splitlines()
+    if lines:
+        header = lines[0].split("\t")
+        if "filename" in header:
+            fn_idx = header.index("filename")
+            at_idx = header.index("acq_time") if "acq_time" in header else None
+            for line in lines[1:]:
+                cells = line.split("\t")
+                if len(cells) <= fn_idx or not cells[fn_idx].strip():
+                    continue
+                subject_relative = cells[fn_idx].strip().startswith("ses-")
+                if at_idx is not None and len(cells) > at_idx:
+                    acq_time = cells[at_idx].strip()
+                    key = time_of_day(acq_time)
+                    if key and acq_time not in ("", "n/a"):
+                        time_to_acqtime.setdefault(key, acq_time)
+
+    base_dir = session_dir.parent if subject_relative else session_dir
+
+    # 2. Collect current imaging files (optionally restricted to datatypes).
+    datatypes = spec.get("datatypes")
+    nii_files = sorted(
+        p
+        for p in session_dir.rglob("*.nii*")
+        if p.name.endswith((".nii", ".nii.gz"))
+        and (datatypes is None or p.parent.name in set(datatypes))
+    )
+    if not nii_files:
+        logger.warning(f"regenerate_scans_tsv: no imaging files under {session_dir}")
+        return False
+
+    # 3. Attach acq_time via each file's sidecar AcquisitionTime.
+    rows: list[tuple[str, str]] = []
+    for nii in nii_files:
+        rel = nii.relative_to(base_dir).as_posix()
+        json_path = (
+            nii.with_suffix("").with_suffix(".json")
+            if nii.name.endswith(".nii.gz")
+            else nii.with_suffix(".json")
+        )
+        acq_time = "n/a"
+        if json_path.exists():
+            try:
+                meta = json.loads(json_path.read_text())
+                key = time_of_day(str(meta.get("AcquisitionTime", "")))
+                if key in time_to_acqtime:
+                    acq_time = time_to_acqtime[key]
+            except (OSError, ValueError):
+                pass
+        rows.append((rel, acq_time))
+
+    # 4. Sort by acq_time (acquisition order); unmatched ('n/a') last.
+    rows.sort(key=lambda r: (r[1] == "n/a", r[1], r[0]))
+
+    # 5. Overwrite the scans.tsv.
+    out = ["filename\tacq_time"] + [f"{fn}\t{at}" for fn, at in rows]
+    path.write_text("\n".join(out) + "\n")
+
+    logger.info(f"regenerate_scans_tsv: wrote {len(rows)} rows to {path.name}")
+    return True
 
 
 def _find_bids_root(path: Path) -> Path | None:
@@ -650,6 +785,172 @@ def split_multiecho_nifti(path: Path, spec: dict) -> bool:
     if json_path.exists():
         json_path.unlink()
 
+    return True
+
+
+def _select_volumes(img, index):
+    """Volumes ``index`` (an int or slice) of a 4D image, as stored.
+
+    Keeps the stored values and their scaling (scl_slope / scl_inter), so the
+    output holds exactly the input's data; slicing the scaled data instead
+    would rescale and requantize integer data on save.
+    """
+    if not hasattr(img.dataobj, "get_unscaled"):
+        return img.slicer[..., index]
+    out = type(img)(img.dataobj.get_unscaled()[..., index], img.affine, img.header)
+    out.header.set_slope_inter(img.dataobj.slope, img.dataobj.inter)
+    return out
+
+
+@register_fix("split_volumes")
+def split_volumes(path: Path, spec: dict) -> bool:
+    """Split a 4D NIfTI into one file per volume, named and described per volume.
+
+    ``volumes`` lists the output files in volume order, one per volume of the
+    input. Each item has ``suffix``: entities and suffix that replace the
+    input's suffix (e.g. ``mt-off_MTS`` turns ``..._flip-1_MTw`` into
+    ``..._flip-1_mt-off_MTS``; entities are put in BIDS order), and optionally
+    ``json``: fields set in that volume's sidecar. Sidecar fields listed in
+    ``per_volume_keys`` hold one value per volume (as written by the metadata
+    stage); each output gets its own value. VolumeLoopOrder / VolumeLoopSizes
+    are removed, as each output holds a single volume.
+
+    With ``loop`` (a label in the sidecar's VolumeLoopOrder, e.g. ``SATTRANS``),
+    the input is split along that volume loop only: ``volumes`` lists one output
+    per value of the loop, and each output keeps the other loops (e.g. COIL,
+    for coil combination in the recon stage), with VolumeLoopOrder /
+    VolumeLoopSizes updated to match. ``per_volume_keys`` then hold one value
+    per value of the loop.
+
+    Raises when the number of volumes (or loop values) does not match
+    ``volumes``, when the input has side files other than its sidecar, or when
+    an output exists.
+    """
+    if path.name.endswith(".nii.gz"):
+        ext = ".nii.gz"
+    elif path.suffix == ".nii":
+        ext = ".nii"
+    else:
+        return False
+    volumes = spec.get("volumes") or []
+    stem = path.name[: -len(ext)]
+    parsed = utils.parse_stem(stem)
+    if parsed is None:
+        raise ValueError(f"split_volumes: {path.name} is not a BIDS file name")
+    entities, _ = parsed
+
+    img = nib.load(path)
+    n_vols = img.shape[3] if len(img.shape) == 4 else 1
+
+    json_path = path.parent / f"{stem}.json"
+    others = [p for p in path.parent.glob(f"{stem}.*") if p not in (path, json_path)]
+    if others:
+        raise ValueError(
+            f"split_volumes: {path.name} has side files that would be left "
+            f"behind: {sorted(p.name for p in others)}"
+        )
+    sidecar = json.loads(json_path.read_text()) if json_path.exists() else None
+
+    # Volumes of each output (as a slice of the input's 4th dimension), and the
+    # volume loops each output keeps
+    loop = spec.get("loop")
+    kept_order, kept_sizes = [], []
+    if loop is None:
+        n_out = n_vols
+        out_slices = list(range(n_vols))
+    else:
+        order = (sidecar or {}).get("VolumeLoopOrder") or []
+        sizes = (sidecar or {}).get("VolumeLoopSizes") or []
+        if loop not in order or len(order) != len(sizes):
+            raise ValueError(
+                f"split_volumes: loop {loop!r} is not in the VolumeLoopOrder of "
+                f"{path.name} ({order})"
+            )
+        if math.prod(sizes) != n_vols:
+            raise ValueError(
+                f"split_volumes: VolumeLoopSizes {sizes} of {path.name} do not "
+                f"match its {n_vols} volume(s)"
+            )
+        j = order.index(loop)
+        n_out = sizes[j]
+        outer = math.prod(sizes[:j])
+        inner = math.prod(sizes[j + 1 :])
+        # Loops are outer -> inner: each value of the outermost loop is a block
+        # of volumes, of the innermost loop every n-th volume
+        if outer == 1:
+            out_slices = [slice(i * inner, (i + 1) * inner) for i in range(n_out)]
+        elif inner == 1:
+            out_slices = [slice(i, n_vols, n_out) for i in range(n_out)]
+        else:
+            raise ValueError(
+                f"split_volumes: splitting {path.name} along the middle loop "
+                f"{loop!r} of {order} is not supported"
+            )
+        kept_order = order[:j] + order[j + 1 :]
+        kept_sizes = sizes[:j] + sizes[j + 1 :]
+        if math.prod(kept_sizes) == 1:
+            out_slices = [s.start for s in out_slices]
+            kept_order, kept_sizes = [], []
+    if n_out != len(volumes):
+        what = "volume(s)" if loop is None else f"value(s) of loop {loop}"
+        raise ValueError(
+            f"split_volumes: {path.name} has {n_out} {what}, but "
+            f"{len(volumes)} are listed in 'volumes'"
+        )
+
+    per_volume = {}
+    for key in spec.get("per_volume_keys", []):
+        if sidecar is None or key not in sidecar:
+            logger.warning(f"split_volumes: {key} not in the sidecar of {path.name}")
+            continue
+        values = sidecar[key]
+        if not isinstance(values, list) or len(values) != n_out:
+            raise ValueError(
+                f"split_volumes: {key} of {path.name} is {values!r}, not one "
+                f"value per output ({n_out})"
+            )
+        per_volume[key] = values
+
+    # Output names
+    out_stems = []
+    for vol in volumes:
+        new = utils.parse_stem(f"x-x_{vol['suffix']}")
+        if new is None:
+            raise ValueError(f"split_volumes: invalid suffix {vol['suffix']!r}")
+        new_entities, new_suffix = new
+        out = entities
+        for key, label in new_entities[1:]:
+            if key not in utils.BIDS_ENTITY_ORDER:
+                raise ValueError(f"split_volumes: unknown BIDS entity {key!r}")
+            out = utils.set_entity(out, key, label)
+        out_stems.append(utils.build_stem(out, new_suffix))
+    if len(set(out_stems)) != len(out_stems):
+        raise ValueError(f"split_volumes: output names are not unique: {out_stems}")
+    existing = [s for s in out_stems if (path.parent / f"{s}{ext}").exists()]
+    if existing:
+        raise ValueError(f"split_volumes: outputs already exist: {existing}")
+
+    for i, (vol, out_stem) in enumerate(zip(volumes, out_stems, strict=True)):
+        nib.save(_select_volumes(img, out_slices[i]), path.parent / f"{out_stem}{ext}")
+        if sidecar is not None:
+            out_json = {
+                k: v
+                for k, v in sidecar.items()
+                if k not in ("VolumeLoopOrder", "VolumeLoopSizes")
+            }
+            if kept_order:
+                out_json["VolumeLoopOrder"] = kept_order
+                out_json["VolumeLoopSizes"] = kept_sizes
+            out_json.update({k: v[i] for k, v in per_volume.items()})
+            out_json.update(vol.get("json", {}))
+            with open(path.parent / f"{out_stem}.json", "w") as f:
+                json.dump(out_json, f, indent=2)
+                f.write("\n")
+        what = "volume" if loop is None else f"{loop}"
+        logger.info(f"split_volumes: {path.name} {what} {i} → {out_stem}{ext}")
+
+    path.unlink()
+    json_path.unlink(missing_ok=True)
     return True
 
 

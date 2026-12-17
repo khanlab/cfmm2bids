@@ -1,0 +1,17 @@
+# Default options for the recon stage (see the "RECON STAGE" section of
+# config/config.yml). Any option under `recon:` in your own config overrides
+# the default here.
+
+recon:
+  # Receive coils that are birdcage coils (two channels in quadrature): their
+  # two channels are combined with combinetype=1 (no spatial variation in
+  # receiver sensitivity). Any other coil is combined with combinetype=2
+  # (receiver sensitivities estimated from the data). Names must match "CoilString" in the JSON sidecars exactly.
+  # Only add a coil here if it really is a birdcage coil.
+  birdcage_coils:
+    - "RF RES 650 1H 02"
+
+  # Kaiser window beta for estimating receiver sensitivities from the data
+  # (combinetype=2, and double-sample combination): the window low-pass filters
+  # the data in k-space, so a larger beta gives smoother sensitivities.
+  beta_val: 30
